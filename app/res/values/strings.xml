@@ -12,8 +12,8 @@
     <string name="back">Back</string>
     <string name="retry">Check again</string>
 
-    <string name="welcome_title">Welcome to iDroid</string>
-    <string name="welcome_body">iDroid runs iOS, the operating system for iPhone, inside this app.</string>
+    <string name="welcome_title">Welcome to iOS Runtime Next</string>
+    <string name="welcome_body">iOS Runtime Next (based on iDroid) runs iOS inside this app directly on your ARM64 processor.</string>
     <string name="welcome_note">The firmware is downloaded from Apple\'s servers and prepared once; you can leave the app meanwhile. It is Apple\'s software: by downloading it you agree to use it under Apple\'s license.</string>
     <string name="welcome_start">Start</string>
     <string name="welcome_choose">Choose what to run. The others can be added later, in Settings.</string>
@@ -273,13 +273,13 @@
     <string name="logs_failed">Could not collect the logs: %1$s</string>
     <string name="settings_about">About</string>
     <string name="settings_licenses">Licenses</string>
-    <string name="about_body">iDroid runs the system of an iPhone, iOS, inside an Android app, directly on this device\'s processor.</string>
+    <string name="about_body">iOS Runtime Next (forked from iDroid) runs the system of an iPhone, iOS, inside an Android app directly on this device\'s ARM64 processor.</string>
     <string name="about_site">Website</string>
     <string name="about_source">Source code</string>
     <string name="about_releases">All releases</string>
-    <string name="about_firmware">The iOS firmware is Apple\'s software, downloaded from Apple\'s servers and used under Apple\'s license; iDroid contains none of it. iDroid is not affiliated with Apple or Google.</string>
-    <string name="about_trademark">The name iDroid and its picture are the project\'s: the license of the code grants no rights to them (TRADEMARKS.md in the source).</string>
-    <string name="licenses_body">iDroid is free software: you can pass it on and change it under the GNU General Public License, version 3 or (at your option) any later version. It comes with no warranty.</string>
+    <string name="about_firmware">The iOS firmware is Apple\'s software, downloaded from Apple\'s servers and used under Apple\'s license; iOS Runtime Next contains none of it and is not affiliated with Apple or Google.</string>
+    <string name="about_trademark">Fork based on iDroid (tiann/iDroid); independent name, package ID, and icon follow TRADEMARKS.md.</string>
+    <string name="licenses_body">iOS Runtime Next is free software: you can pass it on and change it under the GNU General Public License, version 3 or (at your option) any later version. It comes with no warranty.</string>
     <string name="licenses_gpl">GNU General Public License</string>
     <string name="licenses_notices">Notices of the parts</string>
     <string name="licenses_components">Parts from others</string>
@@ -287,7 +287,7 @@
     <string name="licenses_missing">This build has no %1$s.</string>
 
     <!-- New versions (UpdateCheck). -->
-    <string name="update_title">iDroid %1$s is available (this is %2$s)</string>
+    <string name="update_title">iOS Runtime Next %1$s is available (this is %2$s)</string>
     <string name="update_title_beta">Beta build %1$s is available (this is %2$s)</string>
     <string name="update_no_notes">This release has no notes.</string>
     <string name="update_download">Download</string>

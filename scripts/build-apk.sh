@@ -186,10 +186,15 @@ fi
 mkdir -p "$O/assets" && cp LICENSE "$O/assets/LICENSE"
 (cd "$O" && zip -q base.apk assets/LICENSE)
 "$BT/zipalign" -f 4 "$O/base.apk" "$O/aligned.apk"
-# One signing key for every build, so a new build installs over the last one.
-KS=build/debug.keystore
-[ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias debug -keyalg RSA \
-  -keysize 2048 -validity 10000 -dname "CN=iDroid debug" >/dev/null 2>&1
-"$APKSIGNER" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out "$O/idroid.apk" "$O/aligned.apk"
+# Sign with a supplied release keystore (APK_KEYSTORE) or an independent local keystore
+# so fork builds never collide with upstream's debug/release keys.
+KS="${APK_KEYSTORE:-build/debug.keystore}"
+KS_PASS="${APK_KEYSTORE_PASS:-android}"
+KS_ALIAS="${APK_KEY_ALIAS:-debug}"
+KS_KEY_PASS="${APK_KEY_PASS:-$KS_PASS}"
+[ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass "$KS_PASS" -keypass "$KS_KEY_PASS" -alias "$KS_ALIAS" \
+  -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=iOS Runtime Next, O=CodeByArnob" >/dev/null 2>&1
+"$APKSIGNER" sign --ks "$KS" --ks-pass "pass:$KS_PASS" --ks-key-alias "$KS_ALIAS" --key-pass "pass:$KS_KEY_PASS" \
+  --out "$O/idroid.apk" "$O/aligned.apk"
 ls -l "$O/idroid.apk"
 echo "build-apk.sh: version $VERSION_NAME ($VERSION_CODE)"

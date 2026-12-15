@@ -11,12 +11,14 @@
 **Multi-device ARM64 Android compatibility, kernel safety, networking, and performance engineering fork based on [tiann/iDroid](https://github.com/tiann/iDroid).**
 
 [![Maintainer](https://img.shields.io/badge/Maintainer-Arnob%20(%40CodeByArnob)-0A66C2?style=flat-square&logo=github)](https://github.com/CodeByArnob)
+[![Releases](https://img.shields.io/badge/Releases-Download%20APK-1F6FEB?style=flat-square&logo=android)](https://github.com/CodeByArnob/iDroid/releases)
 [![Branch](https://img.shields.io/badge/Branch-dev%2Fios--runtime--next-2EA043?style=flat-square&logo=git)](https://github.com/CodeByArnob/iDroid/tree/dev/ios-runtime-next)
 [![Base](https://img.shields.io/badge/Upstream-tiann%2FiDroid-555555?style=flat-square)](https://github.com/tiann/iDroid)
 [![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
 [![Target](https://img.shields.io/badge/Target-ARM64%20Android%20(No%20Root%20%2F%20No%20Emulation)-orange?style=flat-square)](#architecture)
 
 <p>
+  <a href="https://github.com/CodeByArnob/iDroid/releases"><strong>Download APK (Releases)</strong></a> ·
   <a href="#key-engineering-improvements">Engineering Highlights</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#verification-status">Verification Matrix</a> ·

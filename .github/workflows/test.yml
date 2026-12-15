@@ -199,7 +199,7 @@ jobs:
                      OrientationLockSyncTest IosFileTreeTest FirmwareStagingTest AppCrashesTest \
                      BootStatsTest CameraYuvTest ExitSummaryTest HapticDetectorTest NetworkReportTest \
                      DnsBridgeProtocolTest NetworkSummaryTest; do
-            java -cp build/host/java-classes "dev.idroid.panel.$cls"
+            java -cp build/host/java-classes "dev.arnob.iosruntimenext.$cls"
           done
 
   build-ikernel:

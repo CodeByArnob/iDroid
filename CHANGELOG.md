@@ -6,10 +6,14 @@ Maintained by **Arnob ([@CodeByArnob](https://github.com/CodeByArnob))** on bran
 
 ---
 
-## [dev/ios-runtime-next] - 2026-12-15
+## [v0.9.1-next] - 2026-12-15
 
 ### Added
-- **App-side Active Network DNS Bridge (`dns.sock`):** Added `app/src/dev/idroid/panel/DnsLink.java` and `app/src/dev/idroid/panel/DnsBridgeProtocol.java`, started by `NetworkLink.start()`. Resolves hostnames through Android's `ConnectivityManager.getActiveNetwork().getAllByName()` inside the app UID to bypass `/dev/socket/dnsproxyd` SELinux denials on restricted devices while honoring Android Private DNS (DoT/DoH), active VPNs, and carrier/Wi-Fi split DNS for both IPv4 and IPv6.
+- **Independent Fork Identity & Signed Release Packaging (`TRADEMARKS.md`):**
+  - Migrated Android package ID and Java package from `dev.idroid.panel` to `dev.arnob.iosruntimenext` across Manifest, Java sources, JNI (`app/jni/display.c`), shortcuts, tests, and helper scripts.
+  - Changed app label to **iOS Runtime Next**, created independent geometric launcher vectors (`ic_launcher_foreground.xml`, `ic_launcher_monochrome.xml`, `assets/iosruntimenext-logo.svg`) and `BootAnimation.java`, and pointed `UpdateCheck.REPO` to `CodeByArnob/iDroid`.
+  - Updated `.github/workflows/apk.yml` and `scripts/build-apk.sh` for fork CI (`dev/ios-runtime-next`, `v*` tags, `workflow_dispatch`, optional macOS `ios` runner, and independent signing key support).
+- **App-side Active Network DNS Bridge (`dns.sock`):** Added `app/src/dev/arnob/iosruntimenext/DnsLink.java` and `app/src/dev/arnob/iosruntimenext/DnsBridgeProtocol.java`, started by `NetworkLink.start()`. Resolves hostnames through Android's `ConnectivityManager.getActiveNetwork().getAllByName()` inside the app UID to bypass `/dev/socket/dnsproxyd` SELinux denials on restricted devices while honoring Android Private DNS (DoT/DoH), active VPNs, and carrier/Wi-Fi split DNS for both IPv4 and IPv6.
 - **IPv6 Lookup Support & Hardened DNS Helpers:** Added `kernel/dns_helpers.h` and exposed `net.idroid.resolve6` (`kernel/bsd_sysctl.cpp`) alongside `net.idroid.resolve4` via shared `resolve_host()` in `kernel/bsd_net.cpp`.
 - **Bounded MIG Reply Helper:** Extracted `Reply` and `ReplySpec` into `kernel/mig_reply.h`.
 - **Engineering & Compatibility Documentation:** Added [AUDIT_REPORT.md](AUDIT_REPORT.md), [SOURCE_MAP.md](SOURCE_MAP.md), [KNOWN_ISSUES.md](KNOWN_ISSUES.md), [DEVICE_COMPATIBILITY.md](DEVICE_COMPATIBILITY.md), and [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md).
