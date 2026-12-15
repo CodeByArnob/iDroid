@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "mig_reply.h"
 #include "trap.h"
 
 namespace idroid::mig {
@@ -32,29 +33,7 @@ struct Request {
 // Locates the inline data and the port descriptors of a request.
 bool parse(Request& rq);
 
-// A reply other modules describe: simple (ret + payload) when ret != 0 or there are no
-// descriptors; otherwise complex (port descriptors, then an OOL descriptor, then NDR +
-// payload when the payload is not empty).
-struct ReplySpec {
-  int32_t ret = 0;
-  std::vector<uint32_t> ports;  // names in the caller's space
-  uint32_t port_disposition = 17;  // MOVE_SEND
-  uint64_t reply_notifier = 0;  // initial notifier right for the reply's first port descriptor
-  const void* ool = nullptr;
-  uint32_t ool_len = 0;
-  bool has_ool = false;
-  std::vector<uint8_t> payload;
-  void u32(uint32_t v) { append(&v, 4); }
-  void u64(uint64_t v) { append(&v, 8); }
-  void append(const void* p, size_t n) {
-    auto* b = static_cast<const uint8_t*>(p);
-    payload.insert(payload.end(), b, b + n);
-  }
-  void pad() { while (payload.size() & 3) payload.push_back(0); }
-  // MIG c_string[*:N] / array[*:N] of char outputs.
-  void cstr(const char* s, size_t n) { u32(0); u32(static_cast<uint32_t>(n)); append(s, n); pad(); }
-  void inband(const void* p, uint32_t n) { u32(n); append(p, n); pad(); }
-};
+// ReplySpec is defined in mig_reply.h.
 
 // Builds the reply for a kernel-object request into out (capacity cap). Returns
 // the MACH_MSG return code for the receive side (0 on success) and the reply size.

@@ -1083,6 +1083,7 @@ struct DeallocList {
 
 uint64_t copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t local, uint32_t id,
                     Msg** out, DeallocList* deallocs = nullptr) {
+  if (!buf || size < 24) return MACH_SEND_INVALID_DATA;
   Msg* m = shm::make<Msg>();
   m->bits = bits & 0x80000000u;
   m->id = id;
@@ -1102,6 +1103,10 @@ uint64_t copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t l
   const uint8_t* p = buf + 24;
   const uint8_t* end = buf + size;
   if (bits & 0x80000000u) {
+    if (end - p < 4) {
+      destroy_msg(m);
+      return MACH_SEND_INVALID_DATA;
+    }
     uint32_t count;
     memcpy(&count, p, 4);
     p += 4;
@@ -1111,6 +1116,11 @@ uint64_t copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t l
     }
     m->descs = shm::make<Desc>(count ? count : 1);
     for (uint32_t i = 0; i < count; ++i) {
+      if (end - p < 12) {
+        m->ndesc = i;
+        destroy_msg(m);
+        return MACH_SEND_INVALID_DATA;
+      }
       Desc& d = m->descs[i];
       d.type = p[11];
       if (d.type == 0) {
@@ -1124,14 +1134,28 @@ uint64_t copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t l
         if (d.right == R_NONE) d.right = result_type(p[10]);
         p += 12;
       } else if (d.type == 4) {
+        if (end - p < 16) {
+          m->ndesc = i;
+          destroy_msg(m);
+          return MACH_SEND_INVALID_DATA;
+        }
         uint32_t name;
         memcpy(&d.guard_ctx, p, 8);
         memcpy(&d.guard_flags, p + 8, 2);
         memcpy(&name, p + 12, 4);
-        copyin(name, p[10], &d.port, &d.right);
+        if (!copyin(name, p[10], &d.port, &d.right)) {
+          m->ndesc = i;
+          destroy_msg(m);
+          return MACH_SEND_INVALID_RIGHT;
+        }
         if (d.right == R_NONE) d.right = result_type(p[10]);
         p += 16;
       } else if (d.type == 1 || d.type == 3) {
+        if (end - p < 16) {
+          m->ndesc = i;
+          destroy_msg(m);
+          return MACH_SEND_INVALID_DATA;
+        }
         uint64_t addr;
         uint32_t sz;
         memcpy(&addr, p, 8);
@@ -1149,6 +1173,11 @@ uint64_t copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t l
         }
         p += 16;
       } else if (d.type == 2) {
+        if (end - p < 16) {
+          m->ndesc = i;
+          destroy_msg(m);
+          return MACH_SEND_INVALID_DATA;
+        }
         uint64_t addr;
         uint32_t cnt;
         memcpy(&addr, p, 8);
@@ -1159,7 +1188,11 @@ uint64_t copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t l
         d.rights = shm::make<uint8_t>(cnt ? cnt : 1);
         const uint32_t* nm = reinterpret_cast<const uint32_t*>(addr);
         for (uint32_t k = 0; k < cnt; ++k) {
-          copyin(nm[k], p[10], &d.ports[k], &d.rights[k]);
+          if (!copyin(nm[k], p[10], &d.ports[k], &d.rights[k])) {
+            m->ndesc = i;
+            destroy_msg(m);
+            return MACH_SEND_INVALID_RIGHT;
+          }
           if (d.rights[k] == R_NONE) d.rights[k] = result_type(p[10]);
         }
         if (d.dealloc && cnt) {
@@ -1300,8 +1333,12 @@ void finish_copyout_msg(Msg* m, const CopyoutMeta& meta, uint8_t* out, uint64_t 
       } else if (d.type == 1 || d.type == 3) {
         uint64_t addr = 0;
         if (d.size) {
-          if (vm::map_anon(&addr, d.size, 0, 1, 3) == 0) memobj::note_region(addr, d.size);
-          memcpy(reinterpret_cast<void*>(addr), d.data, d.size);
+          if (vm::map_anon(&addr, d.size, 0, 1, 3) == 0 && addr) {
+            memobj::note_region(addr, d.size);
+            memcpy(reinterpret_cast<void*>(addr), d.data, d.size);
+          } else {
+            addr = 0;
+          }
         }
         uint32_t sz = static_cast<uint32_t>(d.size);
         memcpy(raw, &addr, 8);
@@ -1312,8 +1349,11 @@ void finish_copyout_msg(Msg* m, const CopyoutMeta& meta, uint8_t* out, uint64_t 
       } else if (d.type == 2) {
         uint64_t addr = 0;
         if (d.count) {
-          vm::map_anon(&addr, d.count * 4ull, 0, 1, 3);
-          memcpy(reinterpret_cast<void*>(addr), d.ports, d.count * 4ull);
+          if (vm::map_anon(&addr, d.count * 4ull, 0, 1, 3) == 0 && addr) {
+            memcpy(reinterpret_cast<void*>(addr), d.ports, d.count * 4ull);
+          } else {
+            addr = 0;
+          }
         }
         memcpy(raw, &addr, 8);
         raw[10] = d.count ? d.rights[0] : R_SEND;
@@ -2452,7 +2492,10 @@ int port_mod_refs(uint32_t name, uint32_t right, int32_t delta) {
   switch (right) {
     case 0:  // SEND
       if (e->dead_urefs) {
-        e->dead_urefs = static_cast<uint32_t>(static_cast<int32_t>(e->dead_urefs) + delta);
+        if ((delta < 0 && static_cast<uint64_t>(-static_cast<int64_t>(delta)) > e->dead_urefs) ||
+            (delta > 0 && static_cast<uint64_t>(delta) > UINT32_MAX - e->dead_urefs))
+          return 18;
+        e->dead_urefs = static_cast<uint32_t>(static_cast<int64_t>(e->dead_urefs) + delta);
         if (!e->dead_urefs) free_name(name);
         return 0;
       }
@@ -2498,7 +2541,10 @@ int port_mod_refs(uint32_t name, uint32_t right, int32_t delta) {
       return 0;
     case 4:  // DEAD_NAME
       if (e->dead_urefs) {
-        e->dead_urefs = static_cast<uint32_t>(static_cast<int32_t>(e->dead_urefs) + delta);
+        if ((delta < 0 && static_cast<uint64_t>(-static_cast<int64_t>(delta)) > e->dead_urefs) ||
+            (delta > 0 && static_cast<uint64_t>(delta) > UINT32_MAX - e->dead_urefs))
+          return 18;
+        e->dead_urefs = static_cast<uint32_t>(static_cast<int64_t>(e->dead_urefs) + delta);
         if (!e->dead_urefs) free_name(name);
       }
       return 0;
@@ -2793,6 +2839,10 @@ uint64_t kernel_send(uint32_t dest_name, uint32_t dest_disposition, const uint8_
                      uint64_t reply_notifier) {
   IpcHold h;
   const uint32_t notifier = port_for_key(reply_notifier);
+  if (!msg || size < 24) {
+    drop_send(notifier);
+    return MACH_SEND_INVALID_DATA;
+  }
   uint32_t dest_id;
   uint8_t right;
   if (!copyin(dest_name, dest_disposition, &dest_id, &right) || !dest_id || dest_id == kDead) {
@@ -2815,6 +2865,11 @@ uint64_t kernel_send(uint32_t dest_name, uint32_t dest_disposition, const uint8_
   m->sender_asid = 100000;
   m->dest_right = right;
   if (notifier) {
+    if (!m->ndesc || !m->descs) {
+      drop_send(notifier);
+      destroy_msg(m);
+      return MACH_SEND_INVALID_DATA;
+    }
     m->descs[0].port = notifier;
     m->starts_io_interest = true;
   }

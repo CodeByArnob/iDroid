@@ -518,6 +518,55 @@ int main() {
     ipc::mk_timer_destroy(t2);
   }
 
+  // Truncated messages, dead_urefs underflow/overflow, and invalid kernel_send must fail cleanly.
+  {
+    trap::Ctx ctx{};
+    uint8_t short_msg[28] = {};
+    uint32_t bits = 0x80000000u | 20;  // complex message claiming 1 descriptor without room
+    uint32_t ndesc = 1;
+    memcpy(short_msg, &bits, 4);
+    memcpy(short_msg + 24, &ndesc, 4);
+    ipc::MsgArgs a{};
+    a.options = 1;
+    a.bits = bits;
+    a.send_size = sizeof short_msg;  // only 28 bytes (4 bytes short of even a 12-byte port desc)
+    a.remote = port;
+    a.id = 0x9999;
+    a.buf = reinterpret_cast<uint64_t>(short_msg);
+    check(ipc::mach_msg(ctx, a) == ipc::MACH_SEND_INVALID_DATA,
+          "truncated complex descriptor fails with MACH_SEND_INVALID_DATA");
+
+    a.send_size = 16;  // smaller than 24-byte header
+    check(ipc::mach_msg(ctx, a) == ipc::MACH_SEND_INVALID_DATA,
+          "undersized message (<24 bytes) fails with MACH_SEND_INVALID_DATA");
+
+    // kernel_send with <24 bytes or non-complex message + notifier fails safely.
+    uint8_t simple_msg[24] = {};
+    uint32_t sbits = 20;
+    uint32_t ssz = 24;
+    memcpy(simple_msg, &sbits, 4);
+    memcpy(simple_msg + 4, &ssz, 4);
+    check(ipc::kernel_send(port, 20, simple_msg, 12, 0) == ipc::MACH_SEND_INVALID_DATA,
+          "kernel_send <24 bytes fails with MACH_SEND_INVALID_DATA");
+    check(ipc::kernel_send(port, 20, simple_msg, sizeof simple_msg, 1) == ipc::MACH_SEND_INVALID_DATA,
+          "kernel_send non-complex with notifier fails safely without null deref");
+
+    // Dead-name ref-count underflow/overflow must return KERN_INVALID_VALUE (18), not wrap.
+    uint32_t dead_rcv = ipc::port_allocate(1);
+    uint32_t dead_name = 0;
+    check(ipc::port_insert_right(dead_rcv, dead_rcv, 20 /*MAKE_SEND*/) == 0, "insert send for dead name");
+    dead_name = dead_rcv;
+    check(ipc::port_mod_refs(dead_name, 1 /*RECEIVE*/, -1) == 0, "destroy receive right -> dead name");
+    check(ipc::port_mod_refs(dead_name, 4 /*DEAD_NAME*/, -2) == 18,
+          "dead_name mod_refs(-2) underflow returns KERN_INVALID_VALUE");
+    check(ipc::port_mod_refs(dead_name, 0 /*SEND*/, INT32_MIN) == 18,
+          "dead_name send mod_refs(INT32_MIN) returns KERN_INVALID_VALUE");
+    check(ipc::port_mod_refs(dead_name, 4 /*DEAD_NAME*/, INT32_MAX) == 18,
+          "dead_name mod_refs(INT32_MAX) overflow returns KERN_INVALID_VALUE");
+    check(ipc::port_mod_refs(dead_name, 4 /*DEAD_NAME*/, -1) == 0,
+          "dead_name remains intact and releases on exact -1");
+  }
+
   if (failures) {
     fprintf(stderr, "msgtest: %d failed\n", failures);
     return 1;

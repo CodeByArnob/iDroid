@@ -43,9 +43,7 @@ constexpr int32_t MIG_BAD_ID = -303;
 
 constexpr uint32_t MACH_MSGH_BITS_COMPLEX = 0x80000000u;
 constexpr uint32_t MACH_MSG_TYPE_MOVE_SEND = 17;
-constexpr uint32_t MACH_MSG_TYPE_MOVE_SEND_ONCE = 18;
 constexpr uint32_t MACH_MSG_TYPE_COPY_SEND = 19;
-constexpr uint32_t MACH_MSG_PORT_DESCRIPTOR = 0;
 
 const char* routine_name(uint32_t id) {
   for (const auto& m : gen::kMigNames)
@@ -59,120 +57,6 @@ T arg(const Request& rq, uint32_t off) {  // offset into the inline data (after 
   memcpy(&v, rq.data + off, sizeof v);
   return v;
 }
-
-// Reply writer. Simple: header, NDR, RetCode, data. Complex: header, descriptor count,
-// descriptors, NDR, data (no RetCode).
-class Reply {
- public:
-  Reply(const Request& rq, uint8_t* out, uint32_t cap) : rq_(rq), out_(out), cap_(cap) {}
-
-  // Simple reply carrying ret and the given payload.
-  uint32_t simple(int32_t ret, const void* data = nullptr, uint32_t len = 0) {
-    header(false);
-    put_ndr();
-    put(&ret, 4);
-    if (len) put(data, len);
-    return finish();
-  }
-
-  // Complex reply with one OOL ports descriptor (names in this task, disposition) and
-  // payload after the NDR record.
-  uint32_t ool_ports(const uint32_t* names, uint32_t count, uint32_t disposition, const void* data,
-                     uint32_t len) {
-    header(true);
-    uint32_t one = 1;
-    put(&one, 4);
-    uint64_t addr = reinterpret_cast<uint64_t>(names);
-    uint8_t d[16] = {};
-    memcpy(d, &addr, 8);
-    d[8] = 0;            // deallocate
-    d[9] = 1;            // copy: virtual copy
-    d[10] = static_cast<uint8_t>(disposition);
-    d[11] = 2;           // MACH_MSG_OOL_PORTS_DESCRIPTOR
-    memcpy(d + 12, &count, 4);
-    put(d, 16);
-    put_ndr();
-    if (len) put(data, len);
-    return finish();
-  }
-
-  uint32_t spec(const ReplySpec& sp) {
-    bool complex = sp.ret == 0 && (!sp.ports.empty() || sp.has_ool);
-    if (!complex) return simple(sp.ret, sp.payload.data(), static_cast<uint32_t>(sp.payload.size()));
-    header(true);
-    uint32_t count = static_cast<uint32_t>(sp.ports.size()) + (sp.has_ool ? 1 : 0);
-    put(&count, 4);
-    for (uint32_t name : sp.ports) {
-      uint32_t pad1 = 0, bits = (sp.port_disposition << 16);
-      put(&name, 4);
-      put(&pad1, 4);
-      put(&bits, 4);
-    }
-    if (sp.has_ool) {
-      uint64_t addr = reinterpret_cast<uint64_t>(sp.ool);
-      uint8_t d[16] = {};
-      memcpy(d, &addr, 8);
-      d[9] = 0;   // physical copy
-      d[11] = 1;  // MACH_MSG_OOL_DESCRIPTOR
-      memcpy(d + 12, &sp.ool_len, 4);
-      put(d, 16);
-    }
-    if (!sp.payload.empty()) {
-      put_ndr();
-      put(sp.payload.data(), static_cast<uint32_t>(sp.payload.size()));
-    }
-    return finish();
-  }
-
-  // Complex reply with port descriptors, then payload.
-  uint32_t ports(const uint32_t* names, const uint32_t* dispositions, uint32_t n,
-                 const void* data = nullptr, uint32_t len = 0) {
-    header(true);
-    put(&n, 4);
-    for (uint32_t i = 0; i < n; ++i) {
-      uint32_t name = names[i], pad1 = 0;
-      uint32_t bits = (dispositions[i] << 16) | (MACH_MSG_PORT_DESCRIPTOR << 24);
-      put(&name, 4);
-      put(&pad1, 4);
-      put(&bits, 4);
-    }
-    // MIG puts an NDR record after the descriptors only when inline data follows.
-    if (len) {
-      put_ndr();
-      put(data, len);
-    }
-    return finish();
-  }
-
- private:
-  void header(bool complex) {
-    size_ = 24;
-    complex_ = complex;
-  }
-  void put(const void* p, uint32_t n) {
-    if (size_ + n <= cap_) memcpy(out_ + size_, p, n);
-    size_ += n;
-  }
-  void put_ndr() {
-    static const uint8_t kNdr[8] = {0, 0, 0, 0, 1, 0, 0, 0};
-    put(kNdr, 8);
-  }
-  uint32_t finish() {
-    // Received header: remote = null, local = the reply port, id = request + 100.
-    uint32_t bits = (MACH_MSG_TYPE_MOVE_SEND_ONCE << 8) | (complex_ ? MACH_MSGH_BITS_COMPLEX : 0);
-    uint32_t h[6] = {bits, size_, 0, rq_.local, 0, rq_.id + 100};
-    if (cap_ >= 24) memcpy(out_, h, 24);
-    // Minimal trailer (format 0, size 8) after the message.
-    uint32_t trailer[2] = {0, 8};
-    if (size_ + 8 <= cap_) memcpy(out_ + size_, trailer, 8);
-    return size_;
-  }
-  const Request& rq_;
-  uint8_t* out_;
-  uint32_t cap_;
-  uint32_t size_ = 0;
-  bool complex_ = false;
-};
 
 int ncpu() {
   static const int cached = [] {
@@ -805,8 +689,15 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       // The bank attribute's BANK_PERSONA_ID (3) returns the voucher's persona;
       // BANK_PERSONA_ADOPT_ANY (4) reports whether the caller may adopt arbitrary personas.
       if (kind != Kobj::kVoucher) break;
+      if (rq.data_size < 12) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
       uint32_t key = arg<uint32_t>(rq, 0), command = arg<uint32_t>(rq, 4), in_count = arg<uint32_t>(rq, 8);
-      uint32_t out_cap = in_count <= 4096 ? arg<uint32_t>(rq, 12 + ((in_count + 3) & ~3u)) : 0;
+      uint32_t padded_in = in_count <= 4096 ? ((in_count + 3) & ~3u) : 0;
+      uint32_t out_cap = (in_count <= 4096 && rq.data_size >= 16 + padded_in)
+                             ? arg<uint32_t>(rq, 12 + padded_in)
+                             : 0;
       if (key != 3 || (command != 3 && command != 4) || out_cap < 4) {
         n = r.simple(KERN_INVALID_ARGUMENT);
         return 0;
