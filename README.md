@@ -2,26 +2,39 @@
   <img src="assets/idroid-logo.svg" alt="iDroid" width="96" height="96">
 </p>
 
-<h1 align="center">iDroid</h1>
+<h1 align="center">iOS Runtime Next</h1>
 
 <p align="center">
-  Run unmodified iOS natively on Android, inside an ordinary app.<br>
+  <strong>Maintained by Arnob (<a href="https://github.com/CodeByArnob">@CodeByArnob</a>)</strong><br>
+  A multi-device ARM64 Android compatibility, networking, and performance fork based on <a href="https://github.com/tiann/iDroid">iDroid</a>.<br>
   No flashing. No root. No CPU emulation.
 </p>
 
 <p align="center">
-  <a href="https://idroid.run/">Website</a> ·
-  <a href="https://github.com/tiann/iDroid/releases/latest">Download APK</a> ·
-  <a href="https://youtube.com/shorts/Af5EwiU-crM">Demo Video</a> ·
-  <a href="KNOWN-ISSUES.md">Known Issues</a> ·
-  <a href="https://github.com/tiann/iDroid/discussions">Discussions</a>
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="AUDIT_REPORT.md">Audit Report</a> ·
+  <a href="KNOWN_ISSUES.md">Known Issues</a> ·
+  <a href="DEVICE_COMPATIBILITY.md">Device Compatibility</a> ·
+  <a href="DEVELOPMENT_PLAN.md">Development Plan</a> ·
+  <a href="https://github.com/tiann/iDroid">Upstream iDroid</a>
 </p>
 
 ---
 
-iDroid runs an unmodified iOS system on Android — up to the Home Screen and apps — natively
-on your phone's arm64 CPU, inside an ordinary app, without root or flashing. There is no CPU
-emulation and no hypervisor: a small program, `ikernel`, stands in for Apple's XNU kernel.
+**iOS Runtime Next** is an engineering fork of [tiann/iDroid](https://github.com/tiann/iDroid) focused on multi-device ARM64 Android compatibility, DNS/VPN/Private-DNS reliability, Mach IPC / kernel safety, and runtime performance.
+
+> **Branch & Trademark Model:** `main` tracks upstream `tiann/iDroid` unchanged. Active fork development lives on [`dev/ios-runtime-next`](https://github.com/CodeByArnob/iDroid/tree/dev/ios-runtime-next). See [TRADEMARKS.md](TRADEMARKS.md): per iDroid's trademark terms, any redistributed APK built from modified code must use an independent app name, Android package ID, and icon before public APK release.
+
+## What Changed in iOS Runtime Next
+
+- **Android Network Reliability (`dns.sock`, Private DNS, VPN, IPv6):** Added `DnsLink` / `DnsBridgeProtocol` so lookups go through Android's active network resolver (`ConnectivityManager.getActiveNetwork().getAllByName()`), bypassing `/dev/socket/dnsproxyd` SELinux blocks while honoring Android Private DNS (DoT/DoH) and VPNs. Added `net.idroid.resolve6` (`AF_INET6`), hardened RFC 1035 label checks (`skip_name`), and added `onAvailable` / `onCapabilitiesChanged` handover tracking.
+- **Networking Performance Optimizations:** Added zero-syscall literal IP fast paths, bounded 256-entry L1/L2 DNS TTL caches (`30 s` positive / `2 s` negative) invalidated in O(1) on network changes, multiplexed hedged UDP DNS fallback (`200 ms` stagger, `2.5 s` cap), `NetIfCache` (`kernel/bsd_if.cpp`), `sendmmsg`/`recvmmsg` batching in `sendmsg_x`/`recvmsg_x`, and `NetworkLink` / `WifiLink` write deduplication.
+- **Kernel IPC & MIG Hardening (`P0`):** Fixed `mig::Reply` capacity overflow / stack over-reads with bounded `MIG_ARRAY_TOO_LARGE` (`-307`) fallbacks (`kernel/mig_reply.h`), added voucher offset bounds checks (`kernel/mig.cpp`), and hardened `copyin_msg`, `finish_copyout_msg`, `kernel_send`, and `dead_urefs` reference counting (`kernel/ipc.cpp`).
+- **Audit, Architecture & Verification Docs:** Published [AUDIT_REPORT.md](AUDIT_REPORT.md), [SOURCE_MAP.md](SOURCE_MAP.md), [KNOWN_ISSUES.md](KNOWN_ISSUES.md), [DEVICE_COMPATIBILITY.md](DEVICE_COMPATIBILITY.md), [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md), and [CHANGELOG.md](CHANGELOG.md), plus host/unit test suites (`dnstest`, `migtest`, `DnsBridgeProtocolTest`, extended `socktest` & `msgtest`).
+
+---
+
+iDroid (the upstream base) runs an unmodified iOS system on Android (up to the Home Screen and apps) natively on your phone's arm64 CPU, inside an ordinary app, without root or flashing. There is no CPU emulation and no hypervisor: a small program, `ikernel`, stands in for Apple's XNU kernel.
 
 > **Work in progress.** Expect rough edges and missing features. iDroid contains no Apple
 > software: the app downloads the firmware directly from Apple's servers onto your device.
@@ -157,7 +170,13 @@ Want to build iDroid from source, inspect how it works, or contribute?
 | [docs/architecture.md](docs/architecture.md) | System internals, Android app details, host links, and repository layout |
 | [gpu/README.md](gpu/README.md) | Hardware rendering, GPU build, tests, and frame-rate benchmarks |
 | [docs/gpu/README.md](docs/gpu/README.md) | GPU engineering notes and driver workarounds |
-| [KNOWN-ISSUES.md](KNOWN-ISSUES.md) | Known issues, device requirements, and GPU support status |
+| [KNOWN-ISSUES.md](KNOWN-ISSUES.md) | Upstream known issues, device requirements, and GPU support status |
+| [AUDIT_REPORT.md](AUDIT_REPORT.md) | iOS Runtime Next source audit, findings, and host verification results |
+| [SOURCE_MAP.md](SOURCE_MAP.md) | Repository module and symbol map |
+| [KNOWN_ISSUES.md](KNOWN_ISSUES.md) | Prioritized engineering defect ledger for this fork |
+| [DEVICE_COMPATIBILITY.md](DEVICE_COMPATIBILITY.md) | Hardware/kernel/Vulkan capability matrix and validation status |
+| [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) | Phased engineering roadmap |
+| [CHANGELOG.md](CHANGELOG.md) | Fork changes and maintainer engineering notes |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Licensing rules, DCO sign-off, and clean-room policy |
 
 ## Legal
