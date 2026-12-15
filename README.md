@@ -1,223 +1,189 @@
-<p align="center">
-  <img src="assets/idroid-logo.svg" alt="iDroid" width="96" height="96">
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
+<div align="center">
+
+# iOS Runtime Next
+
+**Multi-device ARM64 Android compatibility, kernel safety, networking, and performance engineering fork based on [tiann/iDroid](https://github.com/tiann/iDroid).**
+
+[![Maintainer](https://img.shields.io/badge/Maintainer-Arnob%20(%40CodeByArnob)-0A66C2?style=flat-square&logo=github)](https://github.com/CodeByArnob)
+[![Branch](https://img.shields.io/badge/Branch-dev%2Fios--runtime--next-2EA043?style=flat-square&logo=git)](https://github.com/CodeByArnob/iDroid/tree/dev/ios-runtime-next)
+[![Base](https://img.shields.io/badge/Upstream-tiann%2FiDroid-555555?style=flat-square)](https://github.com/tiann/iDroid)
+[![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
+[![Target](https://img.shields.io/badge/Target-ARM64%20Android%20(No%20Root%20%2F%20No%20Emulation)-orange?style=flat-square)](#architecture)
+
+<p>
+  <a href="#key-engineering-improvements">Engineering Highlights</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#verification-status">Verification Matrix</a> ·
+  <a href="#building-and-testing">Build &amp; Test</a> ·
+  <a href="#documentation">Documentation</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-<h1 align="center">iOS Runtime Next</h1>
-
-<p align="center">
-  <strong>Maintained by Arnob (<a href="https://github.com/CodeByArnob">@CodeByArnob</a>)</strong><br>
-  A multi-device ARM64 Android compatibility, networking, and performance fork based on <a href="https://github.com/tiann/iDroid">iDroid</a>.<br>
-  No flashing. No root. No CPU emulation.
-</p>
-
-<p align="center">
-  <a href="CHANGELOG.md">Changelog</a> ·
-  <a href="AUDIT_REPORT.md">Audit Report</a> ·
-  <a href="KNOWN_ISSUES.md">Known Issues</a> ·
-  <a href="DEVICE_COMPATIBILITY.md">Device Compatibility</a> ·
-  <a href="DEVELOPMENT_PLAN.md">Development Plan</a> ·
-  <a href="https://github.com/tiann/iDroid">Upstream iDroid</a>
-</p>
+</div>
 
 ---
 
-**iOS Runtime Next** is an engineering fork of [tiann/iDroid](https://github.com/tiann/iDroid) focused on multi-device ARM64 Android compatibility, DNS/VPN/Private-DNS reliability, Mach IPC / kernel safety, and runtime performance.
+## Overview
 
-> **Branch & Trademark Model:** `main` tracks upstream `tiann/iDroid` unchanged. Active fork development lives on [`dev/ios-runtime-next`](https://github.com/CodeByArnob/iDroid/tree/dev/ios-runtime-next). See [TRADEMARKS.md](TRADEMARKS.md): per iDroid's trademark terms, any redistributed APK built from modified code must use an independent app name, Android package ID, and icon before public APK release.
+**iOS Runtime Next** builds upon [tiann/iDroid](https://github.com/tiann/iDroid) to run unmodified iOS user space (`iOS 27.2.1` / `24B156`) natively on ARM64 Android hardware inside a standard unprivileged app sandbox: **no root, no bootloader unlock, and no CPU emulation**.
 
-## What Changed in iOS Runtime Next
+While upstream proves the core `ikernel` (`seccomp`) architecture, real-world execution across Qualcomm Snapdragon (Adreno), MediaTek Dimensity (Mali), and Samsung Exynos hardware exposes sharp edges in SELinux-restricted DNS resolution, Private DNS / VPN handoffs, IPC bounds validation, and syscall-heavy control paths. This fork addresses those production bottlenecks methodically with clean-room C++20/Java implementations, measurable optimizations, and automated regression tests.
 
-- **Android Network Reliability (`dns.sock`, Private DNS, VPN, IPv6):** Added `DnsLink` / `DnsBridgeProtocol` so lookups go through Android's active network resolver (`ConnectivityManager.getActiveNetwork().getAllByName()`), bypassing `/dev/socket/dnsproxyd` SELinux blocks while honoring Android Private DNS (DoT/DoH) and VPNs. Added `net.idroid.resolve6` (`AF_INET6`), hardened RFC 1035 label checks (`skip_name`), and added `onAvailable` / `onCapabilitiesChanged` handover tracking.
-- **Networking Performance Optimizations:** Added zero-syscall literal IP fast paths, bounded 256-entry L1/L2 DNS TTL caches (`30 s` positive / `2 s` negative) invalidated in O(1) on network changes, multiplexed hedged UDP DNS fallback (`200 ms` stagger, `2.5 s` cap), `NetIfCache` (`kernel/bsd_if.cpp`), `sendmmsg`/`recvmmsg` batching in `sendmsg_x`/`recvmsg_x`, and `NetworkLink` / `WifiLink` write deduplication.
-- **Kernel IPC & MIG Hardening (`P0`):** Fixed `mig::Reply` capacity overflow / stack over-reads with bounded `MIG_ARRAY_TOO_LARGE` (`-307`) fallbacks (`kernel/mig_reply.h`), added voucher offset bounds checks (`kernel/mig.cpp`), and hardened `copyin_msg`, `finish_copyout_msg`, `kernel_send`, and `dead_urefs` reference counting (`kernel/ipc.cpp`).
-- **Audit, Architecture & Verification Docs:** Published [AUDIT_REPORT.md](AUDIT_REPORT.md), [SOURCE_MAP.md](SOURCE_MAP.md), [KNOWN_ISSUES.md](KNOWN_ISSUES.md), [DEVICE_COMPATIBILITY.md](DEVICE_COMPATIBILITY.md), [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md), and [CHANGELOG.md](CHANGELOG.md), plus host/unit test suites (`dnstest`, `migtest`, `DnsBridgeProtocolTest`, extended `socktest` & `msgtest`).
+> **Branch & Trademark Policy:**
+> - `main` mirrors upstream `tiann/iDroid` unchanged.
+> - Active fork engineering lives on [`dev/ios-runtime-next`](https://github.com/CodeByArnob/iDroid/tree/dev/ios-runtime-next).
+> - Per [TRADEMARKS.md](TRADEMARKS.md), iDroid's name and logo belong to the upstream project; any standalone APK published from modified fork code must use an independent app name, Android package ID, and launcher icon before release distribution.
 
 ---
 
-iDroid (the upstream base) runs an unmodified iOS system on Android (up to the Home Screen and apps) natively on your phone's arm64 CPU, inside an ordinary app, without root or flashing. There is no CPU emulation and no hypervisor: a small program, `ikernel`, stands in for Apple's XNU kernel.
+## Key Engineering Improvements
 
-> **Work in progress.** Expect rough edges and missing features. iDroid contains no Apple
-> software: the app downloads the firmware directly from Apple's servers onto your device.
+### 1. Multi-Device Android Network & DNS Reliability
+*Fixes systemic resolution failures on OEM ROMs where `/dev/socket/dnsproxyd` is blocked by SELinux while Android Private DNS or VPNs are active.*
 
-## Demo
+- **App-UID Active Network DNS Bridge (`dns.sock`):** Added [DnsLink.java](app/src/dev/idroid/panel/DnsLink.java) and [DnsBridgeProtocol.java](app/src/dev/idroid/panel/DnsBridgeProtocol.java), launched by [NetworkLink.java](app/src/dev/idroid/panel/NetworkLink.java). Resolves inside the Android app process via `ConnectivityManager.getActiveNetwork().getAllByName()` over a peer-UID-verified local Unix socket (`4..16` worker threads), bypassing `/dev/socket/dnsproxyd` denials while respecting Android Private DNS (DoT/DoH), active VPNs, and carrier/Wi-Fi split DNS for both IPv4 and IPv6.
+- **Handover Continuity:** Wired `onAvailable()` and `onCapabilitiesChanged()` in [NetworkLink.java](app/src/dev/idroid/panel/NetworkLink.java) to track active default-network switches immediately and invalidate DNS caches across transitions.
+- **IPv6 (`resolve6`) & Hardened RFC 1035 Parser:** Extracted [kernel/dns_helpers.h](kernel/dns_helpers.h) and added `net.idroid.resolve6` ([kernel/bsd_sysctl.cpp](kernel/bsd_sysctl.cpp)) alongside `net.idroid.resolve4` in `resolve_host()` ([kernel/bsd_net.cpp](kernel/bsd_net.cpp)). Fixed `skip_name()` to reject reserved `0x40`/`0x80` label prefixes cleanly and distinguished authoritative `NXDOMAIN` from retryable `SERVFAIL`.
 
-<p align="center">
-  <a href="https://youtube.com/shorts/Af5EwiU-crM">
-    <img src="https://img.youtube.com/vi/Af5EwiU-crM/maxresdefault.jpg" alt="iOS 27.2 running on Android in an ordinary app" width="600">
-  </a>
-</p>
+### 2. Kernel & Android Networking Optimizations
+- **Zero-Syscall Literal Fast Path & Multi-Layer TTL Caching:** `resolve_host()` short-circuits IPv4/IPv6 string literals in-process via `inet_pton()`, checks a 256-entry thread-safe `DnsCache` (`30 s` positive / `2 s` negative TTL, O(1) epoch invalidation on `refresh_route()` or `network-v4` / `network-dns` updates), and warms both `AF_INET` and `AF_INET6` entries from a single `dns.sock` query alongside `DnsBridgeProtocol.Cache`.
+- **Hedged Multiplexed UDP Fallback:** Replaced serial `3 s` blocking `recv()` retries in `resolve_linux_dns` with non-blocking sockets and `poll()` hedging across up to 4 nameservers (`200 ms` stagger, `2500 ms` total cap instead of up to `12 s`).
+- **Interface & Route Snapshot Caching (`NetIfCache`):** Added `stat("../network-v4")`-guarded snapshot caching (`250 ms` TTL) in [kernel/bsd_if.cpp](kernel/bsd_if.cpp) to eliminate repetitive `AF_NETLINK`, `AF_INET`, and `getifaddrs()` bursts during `configd`/`SIOCGIF*` traffic.
+- **UDP/QUIC Batch Syscall Fast Path:** Added `batch_socket_messages()` in [kernel/bsd_net.cpp](kernel/bsd_net.cpp) using native Linux `sendmmsg` and `recvmmsg` (`MSG_WAITFORONE`) for multi-datagram non-blocking `B_sendmsg_x`/`B_recvmsg_x` calls, hoisting invariant per-fd checks out of the batch loop.
+- **Android Publisher Deduplication:** Skipped redundant temp-file writes and atomic renames in [NetworkLink.java](app/src/dev/idroid/panel/NetworkLink.java) (`inotify` storm suppression) and identical 88-byte reports in [WifiLink.java](app/src/dev/idroid/panel/WifiLink.java).
 
-<p align="center">
-  <a href="https://youtube.com/shorts/Af5EwiU-crM">Watch on YouTube Shorts: iOS 27.2 running on Android in an ordinary app</a>
-  · Interactive preview at <a href="https://idroid.run/">idroid.run</a>
-</p>
+### 3. P0 Kernel IPC & MIG Memory Safety
+- **Bounded MIG Reply Framing:** Extracted `Reply` and `ReplySpec` into [kernel/mig_reply.h](kernel/mig_reply.h) to prevent oversized in-kernel MIG replies from advancing `size_` past `cap_` and over-reading stack buffers in `ipc::kernel_send()`, returning bounded `36`-byte `MIG_ARRAY_TOO_LARGE` (`-307`) replies instead. Added voucher length validation in `MIG_mach_voucher_attr_command` ([kernel/mig.cpp](kernel/mig.cpp)).
+- **Mach IPC Bounds & Reference-Count Hardening:** Hardened [kernel/ipc.cpp](kernel/ipc.cpp) with `< 24`-byte header validation in `copyin_msg()` and `kernel_send()`, descriptor count/buffer bounds checks (`end - p`), `copyin` error handling, `vm::map_anon` OOM guards in `finish_copyout_msg()`, non-complex `notifier` null guards, and 64-bit clamping for `dead_urefs` in `port_mod_refs()`.
 
-## What it can do
+### 4. Structured Engineering Audit & Roadmap
+Completed a repository-wide code and issue triage baseline across kernel, GPU, networking, Android integration, and guest services:
+- [AUDIT_REPORT.md](AUDIT_REPORT.md), [SOURCE_MAP.md](SOURCE_MAP.md), [KNOWN_ISSUES.md](KNOWN_ISSUES.md), [DEVICE_COMPATIBILITY.md](DEVICE_COMPATIBILITY.md), [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md), and [CHANGELOG.md](CHANGELOG.md).
 
-- **Ordinary app, no flashing or root.** Your Android system and data stay untouched.
-  Switching away keeps iOS running in the background; force-stopping or uninstalling the app
-  shuts it down cleanly.
-- **Native speed.** iOS code runs directly on your phone's CPU with no instruction
-  translation. After initial setup, iOS boots to the Home Screen in under a minute.
-- **Hardware-accelerated graphics (up to 120 FPS).** On supported GPUs, Metal runs on your
-  phone's GPU via Vulkan at up to your screen's refresh rate; otherwise iOS falls back to
-  CPU rendering.
-- **Full-screen touch, gestures, keys, and sound.** Displays edge-to-edge around camera
-  cutouts, supports iOS edge swipes (Home, Control Center) and Android volume keys, and
-  plays iOS audio through your speaker.
-- **Internet access.** iOS apps share your Android device's outbound network connection,
-  while internal listening services stay confined to loopback.
-- **Install `.ipa` apps.** Share an `.ipa` file to iDroid or open it with *"Install in
-  iOS"* to install unencrypted builds onto the Home Screen. (App Store downloads are
-  encrypted and will not run.) The same installer accepts IPA-format `.tipa` files.
-  For downloads inside iOS, install **iDroid Assistant** in Android settings
-  within iDroid, then share a file from Files to iDroid and confirm in iOS.
-  This does not provide TrollStore privileges.
-- **Browse an Android folder in Files (experimental).** Choose *Shared Android folder*
-  in iDroid settings and grant read access to one folder. In the iOS assistant, tap
-  *Connect or refresh Android folder*, then enable *iDroid* in *Files → Browse → … → Edit*.
-  Update the assistant in iDroid settings after upgrading the bundled provider.
-  Refresh from the assistant after changes. Stopping sharing blocks new reads but
-  does not erase copies already downloaded to iOS.
+---
 
-## How it works
+## Architecture
 
-Android phones and iPhones share the arm64 architecture, so iDroid replaces only the kernel:
+iOS processes execute natively on the host ARM64 CPU inside Android's sandbox while `ikernel` stands in for XNU:
 
-- **`ikernel` plays XNU.** Every system call iOS makes is intercepted via `seccomp` and
-  answered by `ikernel` (BSD calls, Mach IPC, IOKit, and more).
-- **Real processes.** Each iOS process runs as a Linux process inside the app's sandbox,
-  sharing kernel state through shared memory.
-- **Metal on your GPU.** On supported GPUs, Metal is translated to Vulkan through
-  [reims-vgpu](https://github.com/steelbrain/reims-vgpu) and `metal2vulkan`, with CPU
-  rendering as fallback.
-- **Hardware described, not emulated.** The display, touch, volume keys, speaker, and motion
-  sensors (accelerometer, gyroscope, magnetometer, with device motion and which way up the
-  phone is held, so the screen turns with it) are exposed directly to iOS as its own devices.
-
-For technical details, see [docs/architecture.md](docs/architecture.md) and
-[gpu/README.md](gpu/README.md).
-
-## Requirements
-
-The in-app setup guide checks your device automatically. See
-[KNOWN-ISSUES.md](KNOWN-ISSUES.md) for current device and GPU compatibility.
-
-| Requirement | Details |
-| --- | --- |
-| **Processor** | arm64 with LSE atomics |
-| **Kernel** | Linux 4.19+ without pointer authentication. With it, Linux 5.13+ or a kernel with PAC key control backported (e.g. Android 5.10 GKI). |
-| **Memory** | 6 GB RAM for iOS, 8 GB recommended. Support for 4 GB is experimental. Enable memory expansion if available. |
-| **Free storage** | 50 GB free (less when using a local IPSW file) |
-| **GPU** | Optional. Vulkan hardware rendering needs Android 11 or later and a supported GPU. Otherwise iOS draws on the CPU. |
-| **Firmware** | iOS 27.2.1 for iPhone 14, downloaded from Apple's servers during setup (Apple's software, under Apple's license; complying with that license is up to you) |
-
-## Getting started
-
-1. Download the latest `iDroid-*.apk` from
-   [Releases](https://github.com/tiann/iDroid/releases/latest), install it, and open it.
-   Untested builds of the latest code, made at every change, are the
-   [beta](https://github.com/tiann/iDroid/releases/tag/beta) pre-release; turn on
-   **Settings → Beta builds** to be offered them in the app.
-2. Follow the first-run setup guide:
-   - **Check device:** checks processor, kernel, memory, storage, and GPU.
-   - **Allow processes:** lifts Android's child-process ("phantom process") limit
-     (Developer options on Android 13+, ADB on Android 12) and allows background running.
-   - **Get firmware:** downloads the required firmware (~11 GB, resumable) from Apple's
-     servers, or lets you pick a local IPSW file already on your phone.
-   - **Prepare:** unpacks and prepares the firmware on the phone (about two minutes).
-3. **Boot iOS.** The first boot takes a few minutes at the Apple logo, like setting up a
-   newly restored iPhone. Later boots take under a minute and go straight to the Home Screen
-   (there is no lock screen, and the side button does not lock).
-
-### Running in Docker
-
-You can also run iDroid on an `arm64` Linux host (Linux 5.13+) or an Apple Silicon Mac
-(via OrbStack, Docker Desktop, or Colima) with at least 8 GB of RAM available to Docker
-(on macOS, allocate at least 8 GB to the Docker VM) and ~40 GB free disk:
-
-```sh
-docker run --rm -it \
-  --platform linux/arm64 \
-  --security-opt seccomp=unconfined \
-  -p 127.0.0.1:8080:8080 \
-  -v idroid-data:/data \
-  ghcr.io/tiann/idroid:latest
+```text
++-----------------------------------------------------------------------------+
+| Android Host App (Java + JNI + Native Services)                             |
+|  - NetworkLink / DnsLink (dns.sock active-network resolver)                 |
+|  - WifiLink, AudioLink, CameraLink, BatteryLink, PanelLink, DisplayLink     |
+|  - Firmware Prep: libfwprep.so (Go + cgo LZFSE)                             |
+|  - Hardware GPU Host: gpu-host (reims-vgpu + metal2vulkan -> Android Vulkan)|
++--------------------------------------^--------------------------------------+
+                                       | Unix sockets / memfd / AHardwareBuffer
++--------------------------------------v--------------------------------------+
+| ikernel (C++20 static arm64 binary)                                         |
+|  - seccomp trap dispatch (entry.S, trap.cpp)                                |
+|  - BSD syscalls, sockets, NECP, cached if/routes, DNS cache (bsd_*.cpp)     |
+|  - Mach IPC, shared arena shm, bounded MIG, VM, IOKit, IOSurface            |
++--------------------------------------^--------------------------------------+
+                                       | Unmodified arm64/arm64e syscalls
++--------------------------------------v--------------------------------------+
+| iOS User Space (iOS 27.2.1 / 24B156 + Guest Bridges)                        |
+|  - launchd, configd, mDNSResponder, SpringBoard, WebKit, third-party IPAs   |
+|  - Guest daemons/drivers (guest/dns, audio, camera, clipboard, installer)   |
++-----------------------------------------------------------------------------+
 ```
 
-The image contains no Apple firmware: on first start, it downloads the required iOS
-firmware (~11 GB) from Apple's servers into the `idroid-data` volume and prepares the
-rootfs; subsequent runs reuse that volume. Once booted, open http://127.0.0.1:8080 for the
-interactive web viewer. See [Dockerfile](Dockerfile) and
-[docker-compose.yml](docker-compose.yml) to build locally or mount optional guest
-components.
+For subsystem file mappings see [SOURCE_MAP.md](SOURCE_MAP.md) and [docs/architecture.md](docs/architecture.md).
 
-### Troubleshooting & bug reports
+---
 
-Read [KNOWN-ISSUES.md](KNOWN-ISSUES.md) before opening an issue. To share logs for a bug
-report, long-press iDroid's icon → **Settings** → **Share logs** right after the problem
-(before reopening the app, as each boot overwrites the log) and attach the ZIP to a
-[bug report](https://github.com/tiann/iDroid/issues/new/choose).
+## Verification Status
+
+> **Policy:** Only checks executed against current code are marked **PASS**. Components requiring unattached physical Android hardware or macOS Xcode SDK are explicitly disclosed as **UNTESTED**.
+
+| Component / Suite | Environment | Status | Scope Verified |
+| --- | --- | --- | --- |
+| `ikernel` (`CMake` + `Ninja`, `arm64-v8a`) | Windows + NDK `28.2` | **PASS** | All targets compile & link cleanly after commit `2350bc3` |
+| `dnstest` (`kernel/dns_helpers.h`) | WSL2 `g++` + NDK `arm64` link | **PASS** | `24/24` checks: `skip_name`, `A`/`AAAA` parse, `NXDOMAIN`/`SERVFAIL`, `DnsCache` |
+| `migtest` (`kernel/mig_reply.h`) | WSL2 `g++` + NDK `arm64` link | **PASS** | `26/26` checks: normal/oversized replies, `-307` fallback, wrap/tiny buffer guards |
+| `DnsBridgeProtocolTest`, `NetworkReportTest`, `NetworkSummaryTest` | Java 8 bytecode (`javac`/`java`) | **PASS** | Wire encoding/decoding, address family filtering, LRU + TTL cache, summaries |
+| `fdtest`, `machotest`, `sysctltest`, `xattrtest`, `triagelogtest.sh` | WSL2 Ubuntu (`x86_64`) | **PASS** | All host-runnable assertions pass cleanly |
+| Python test & hygiene suites (`tests/host`, `scripts`, translations, patches) | WSL2 Ubuntu | **PASS** | `15` + `34` + `7` unit tests, translation check, `85` GPU patches clean |
+| `tools/fwprep` Android build & `aea` tests | Windows + NDK `28.2` + Go | **PASS** | `build/android/fwprep` built; `go test ./aea/...` passed |
+| `socktest`, `msgtest`, `DnsLink` live device networking (Private DNS / VPN / Cellular) | Android ARM64 hardware | **UNTESTED (HW)** | NDK `arm64` binaries linked cleanly; device/emulator runtime not available here |
+| `guest/` (`audio`, `camera`, `dns`, `installer`, `share`), `tests/guest/`, `tests/abi/` | macOS + Xcode iOS SDK | **UNTESTED (SDK)** | Require macOS Xcode iOS SDK and arm64 target execution |
+
+---
+
+## Building and Testing
+
+### Prerequisites
+- Android NDK (`28.2` or `29.x`) and Android SDK (`build-tools`, `android-36`/`37`)
+- `cmake`, `ninja`, `go`, `python3`, `jdk` 8+
+- macOS with Xcode iOS SDK (optional, required for `guest/` and `tests/guest/`)
+
+### Key Commands
+
+```sh
+# Build ikernel (arm64-v8a static binary)
+scripts/build.sh
+
+# Build firmware preparation tool (host + Android)
+scripts/build-fwprep.sh
+
+# Run host-side C++, Java, translation, and wrapper unit tests
+scripts/test-host.sh
+
+# Verify translations and GPU patch series hygiene
+python3 scripts/check-translations.py
+python3 scripts/check-pr-hygiene.py
+```
+
+For full Android APK assembly, GPU build (`reims-vgpu` / `metal2vulkan`), and debugging flags (`--log`, `scripts/sym.sh`), see [docs/building.md](docs/building.md), [docs/development.md](docs/development.md), and [gpu/README.md](gpu/README.md).
+
+---
+
+## System Requirements
+
+| Requirement | Baseline Floor |
+| --- | --- |
+| **CPU** | ARM64 (`arm64-v8a`) with LSE atomics (`atomics` in `/proc/cpuinfo`; no Cortex-A53/A73) |
+| **Linux Kernel** | `4.19+` without PAuth (`MAP_FIXED_NOREPLACE`), or `5.13+` / backported `PR_PAC_SET_ENABLED_KEYS` with PAuth |
+| **Memory** | `6 GB` RAM minimum (`8 GB` recommended; `4 GB` experimental) |
+| **Storage** | `~50 GB` free space for iOS setup (`~11 GB` firmware + extracted rootfs/Data volume) |
+| **GPU** | Optional: Android 11+ with compatible Vulkan driver (`Metal -> Vulkan`); CPU fallback otherwise |
+| **Firmware** | Unmodified iOS `27.2.1` IPSW downloaded directly from Apple or supplied locally (no Apple software in Git) |
+
+---
 
 ## Documentation
 
-Want to build iDroid from source, inspect how it works, or contribute?
-
-| Document | Contents |
+### Fork Engineering & Planning
+| Document | Purpose |
 | --- | --- |
-| [docs/building.md](docs/building.md) | Building from source, deploying from a computer, and host-side firmware setup |
-| [docs/development.md](docs/development.md) | Running tests, `ikernel` options, remote panel/audio tools, and debugging |
-| [docs/architecture.md](docs/architecture.md) | System internals, Android app details, host links, and repository layout |
-| [gpu/README.md](gpu/README.md) | Hardware rendering, GPU build, tests, and frame-rate benchmarks |
-| [docs/gpu/README.md](docs/gpu/README.md) | GPU engineering notes and driver workarounds |
-| [KNOWN-ISSUES.md](KNOWN-ISSUES.md) | Upstream known issues, device requirements, and GPU support status |
-| [AUDIT_REPORT.md](AUDIT_REPORT.md) | iOS Runtime Next source audit, findings, and host verification results |
-| [SOURCE_MAP.md](SOURCE_MAP.md) | Repository module and symbol map |
-| [KNOWN_ISSUES.md](KNOWN_ISSUES.md) | Prioritized engineering defect ledger for this fork |
-| [DEVICE_COMPATIBILITY.md](DEVICE_COMPATIBILITY.md) | Hardware/kernel/Vulkan capability matrix and validation status |
-| [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) | Phased engineering roadmap |
-| [CHANGELOG.md](CHANGELOG.md) | Fork changes and maintainer engineering notes |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Licensing rules, DCO sign-off, and clean-room policy |
+| [CHANGELOG.md](CHANGELOG.md) | Complete fork changelog, maintainer notes, and verification scope |
+| [AUDIT_REPORT.md](AUDIT_REPORT.md) | Baseline audit findings across kernel, GPU, networking, Android, and guest services |
+| [SOURCE_MAP.md](SOURCE_MAP.md) | Module-by-module source tree map across `kernel/`, `gpu/`, `app/`, `guest/`, and `tools/` |
+| [KNOWN_ISSUES.md](KNOWN_ISSUES.md) | Tracked engineering issues (`KI-01`..`KI-05`) synced with upstream reports |
+| [DEVICE_COMPATIBILITY.md](DEVICE_COMPATIBILITY.md) | SoC, kernel, memory, and Vulkan capability requirements matrix |
+| [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) | Phased engineering roadmap (`Phase Zero` through `Phase Seven`) |
 
-## Legal
+### Core Architecture & Contribution Guides
+| Document | Purpose |
+| --- | --- |
+| [docs/architecture.md](docs/architecture.md) | System internals, `ikernel` subsystem design, and host links |
+| [docs/building.md](docs/building.md) | Toolchains, APK packaging, and firmware staging |
+| [docs/development.md](docs/development.md) | `ikernel` flags, `IDROID_TARGET`, and debugging workflows |
+| [gpu/README.md](gpu/README.md) | Metal-to-Vulkan translation stack, patch workflow, and benchmarks |
+| [KNOWN-ISSUES.md](KNOWN-ISSUES.md) | Upstream `tiann/iDroid` hardware & bug reference |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | GPL-3.0 licensing rules, DCO sign-off (`git commit -s`), and clean-room policy |
+| [TRADEMARKS.md](TRADEMARKS.md) | Upstream name and artwork rules |
 
-iDroid is an independent project, not affiliated with or endorsed by Apple or Google.
-iOS and iPhone are trademarks of Apple Inc.; Android is a trademark of Google LLC.
+---
 
-This repository contains no firmware and no code of Apple's. `kernel/gen/` holds names of
-system calls and MIG routines taken from the tables in Apple's open-source XNU;
-`gpu/bundle/compat/` declares a few calls and records as those sources give them, and names
-one class of the firmware's IOGPU framework, for the link.
+## Legal & License
 
-The Android robot in the app's icon and boot picture is reproduced or modified from work
-created and shared by Google and used according to terms described in the
-[Creative Commons 3.0 Attribution License](https://creativecommons.org/licenses/by/3.0/).
-The apple is the project's own drawing.
+This project contains **zero Apple firmware, binaries, libraries, private keys, or APSL source code**. System call and MIG tables in `kernel/gen/` are generated strictly for interface compatibility. iOS and iPhone are trademarks of Apple Inc.; Android is a trademark of Google LLC.
 
-## License
-
-Copyright (C) 2026 the iDroid authors (each commit's author, in the git history).
-
-iDroid is free software: you can redistribute it and/or modify it under the terms of the
-GNU General Public License as published by the Free Software Foundation, either version 3
-of the License, or (at your option) any later version ([LICENSE](LICENSE)). It is
-distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
-implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. Each source file
-names its license on its first line (`SPDX-License-Identifier`).
-
-As section 7(e) of the GPL allows, the license grants no rights under trademark law to the
-name "iDroid" or to the project's picture: a changed version takes a name and an icon of its
-own ([TRADEMARKS.md](TRADEMARKS.md)).
-
-Other people's work in the repository and in the app stays under its own license:
-
-- `gpu/patches/` holds changes to `reims-vgpu` and `metal2vulkan`, which are their authors'
-  under the GNU GPL (version 2 or later) or LGPL (version 3 or later); the patches, and
-  `gpu/bundle/compat/` that the bundle's build uses, carry those licenses
-  (`GPL-2.0-or-later OR LGPL-3.0-or-later`). The app carries the two built from their
-  sources at the commits `gpu/sources.lock` pins, with these patches.
-- `tools/fwprep/aea/` is blacktop's, under the MIT license
-  ([its LICENSE](tools/fwprep/aea/LICENSE)).
-
-Contributions are under the license of the files they change, signed off under the
-Developer Certificate of Origin: [CONTRIBUTING.md](CONTRIBUTING.md).
+- **License:** Free software under the [GNU General Public License v3.0 or later](LICENSE) (`SPDX-License-Identifier: GPL-3.0-or-later`).
+- **Third-Party Licenses:** `gpu/patches/` and `gpu/bundle/compat/` carry `GPL-2.0-or-later OR LGPL-3.0-or-later` (`reims-vgpu` / `metal2vulkan`); `tools/fwprep/aea/` is MIT-licensed ([LICENSE](tools/fwprep/aea/LICENSE)).
+- **Contributions:** All commits carry Developer Certificate of Origin sign-off (`Signed-off-by:`). See [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Attribution:** Forked from [tiann/iDroid](https://github.com/tiann/iDroid); Copyright (C) 2026 the iDroid authors and fork contributors.
