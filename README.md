@@ -2,6 +2,10 @@
 
 <div align="center">
 
+<p>
+  <img src="assets/idroid-logo.svg" alt="iDroid application icon" width="108" height="108">
+</p>
+
 # iOS Runtime Next
 
 **Multi-device ARM64 Android compatibility, kernel safety, networking, and performance engineering fork based on [tiann/iDroid](https://github.com/tiann/iDroid).**
