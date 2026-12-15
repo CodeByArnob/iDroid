@@ -15,6 +15,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -122,6 +123,8 @@ int snapshot_net(NetSnapshot* out, int max_out) {
 
 namespace idroid::trap {
 bool net_call(int n, const uint64_t* a, Sys* out);
+Sys resolve4(const uint64_t* a);
+Sys resolve6(const uint64_t* a);
 uint32_t net_ipv4_source() { return route_addr; }
 bool copy_in(void* dst, uint64_t src, size_t n) {
   if (!vm::range_in_guest(src, n)) return false;
@@ -290,10 +293,99 @@ static void necp_monitor() {
   test_root = "/";
 }
 
+static void resolve_bridge_tests() {
+  const char* tmp = getenv("TMPDIR");
+  if (!tmp || !*tmp) tmp = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
+  char dir[4096];
+  snprintf(dir, sizeof dir, "%s/idroid-dns-XXXXXX", tmp);
+  if (!mkdtemp(dir)) { check("DNS test temporary directory", false); return; }
+  std::string saved_root = test_root;
+  test_root = std::string(dir) + "/root";
+  mkdir(test_root.c_str(), 0700);
+
+  auto call_resolve = [&](bool v6, const char* host, size_t cap, size_t* out_len) {
+    size_t hlen = strlen(host);
+    memcpy(gmem + kAddr, host, hlen + 1);
+    *P<size_t>(kLen) = cap;
+    memset(gmem + 8192, 0, cap);
+    uint64_t a[6] = {0, 0, G(8192), G(kLen), G(kAddr), hlen};
+    trap::Sys res = v6 ? trap::resolve6(a) : trap::resolve4(a);
+    *out_len = *P<size_t>(kLen);
+    return res;
+  };
+
+  // Literal fast paths resolve in-process without needing sockets.
+  size_t len = 0;
+  auto r = call_resolve(false, "127.0.0.1", 16, &len);
+  check("resolve4 literal IPv4", !r.err && len == 4 &&
+        gmem[8192] == 127 && gmem[8193] == 0 && gmem[8194] == 0 && gmem[8195] == 1);
+  r = call_resolve(true, "::1", 32, &len);
+  check("resolve6 literal IPv6", !r.err && len == 16 && gmem[8192] == 0 && gmem[8192 + 15] == 1);
+
+  // Bad host rejection.
+  r = call_resolve(false, "bad host", 16, &len);
+  check("resolve4 rejects whitespace", r.err == darwin::EINVAL_);
+
+  // Stand up an app-style dns.sock server in a forked helper, resolve once through
+  // resolve4, then verify resolve4+resolve6 hit the warm cache after the server exits.
+  std::string sock_path = std::string(dir) + "/dns.sock";
+  int ls = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  sockaddr_un sun{};
+  sun.sun_family = AF_UNIX;
+  snprintf(sun.sun_path, sizeof sun.sun_path, "%s", sock_path.c_str());
+  bool bound = ls >= 0 && bind(ls, reinterpret_cast<sockaddr*>(&sun), sizeof sun) == 0 && listen(ls, 4) == 0;
+  pid_t srv = bound ? fork() : -1;
+  if (srv == 0) {
+    int cs = accept(ls, nullptr, nullptr);
+    if (cs >= 0) {
+      uint8_t hdr[4]{};
+      if (recv(cs, hdr, 4, MSG_WAITALL) == 4 && hdr[0] == 1) {
+        uint16_t hlen = static_cast<uint16_t>((hdr[2] << 8) | hdr[3]);
+        std::string h(hlen, '\0');
+        if (hlen > 0 && hlen <= 254 && recv(cs, h.data(), hlen, MSG_WAITALL) == ssize_t(hlen)) {
+          uint8_t reply[4 + 4 + 16]{1, 0, 1, 1,
+                                    93, 184, 216, 34,
+                                    0x26, 0x06, 0x28, 0x00, 0x02, 0x20, 0x00, 0x01,
+                                    0x02, 0x48, 0x18, 0x93, 0x25, 0xc8, 0x19, 0x46};
+          send(cs, reply, sizeof reply, MSG_NOSIGNAL);
+        }
+      }
+      close(cs);
+    }
+    close(ls);
+    _exit(0);
+  }
+  close(ls);
+  int st = 0;
+  r = call_resolve(false, "bridge.example.test", 64, &len);
+  check("resolve4 via dns.sock bridge",
+        srv > 0 && !r.err && len == 4 && gmem[8192] == 93 && gmem[8195] == 34);
+  if (srv > 0) waitpid(srv, &st, 0);
+  unlink(sock_path.c_str());
+
+  // With dns.sock removed, both IPv4 and IPv6 answers must still come from the warmed cache.
+  r = call_resolve(true, "BRIDGE.example.test.", 64, &len);
+  check("resolve6 hits warmed cache from dns.sock",
+        !r.err && len == 16 && gmem[8192] == 0x26 && gmem[8192 + 15] == 0x46);
+
+  // Publishing a new network-dns invalidates the cache on the next query.
+  std::string dns_file = std::string(dir) + "/network-dns";
+  int dfd = open(dns_file.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
+  if (dfd >= 0) close(dfd);
+  r = call_resolve(false, "bridge.example.test", 64, &len);
+  check("resolve4 invalidates cache when network-dns appears", !r.err && len == 0);
+
+  unlink(dns_file.c_str());
+  rmdir(test_root.c_str());
+  rmdir(dir);
+  test_root = saved_root;
+}
+
 int main() {
   setvbuf(stdout, nullptr, _IONBF, 0);
   if (!guest_map()) return 1;
   necp_monitor();
+  resolve_bridge_tests();
 
   // A listener on the loopback and one connection to it.
   trap::Sys r = call(B_socket, {2, SOCK_STREAM, 0});
@@ -402,6 +494,37 @@ int main() {
     check("recvmsg_x partial batch of 2/3",
           r.err == 0 && r.v0 == 2 && rmsg[0].datalen == 5 && rmsg[1].datalen == 6 &&
           memcmp(gmem + 4608, "hello", 5) == 0 && memcmp(gmem + 4624, "world!", 6) == 0);
+
+    // 4-datagram batch over nonblocking UDP socket exercises sendmmsg / recvmmsg fast path.
+    fcntl(u, F_SETFL, fcntl(u, F_GETFL) | O_NONBLOCK);
+    auto* biov = P<iovec>(5600);
+    auto* bmsg = P<MsghdrX>(6000);
+    memset(bmsg, 0, 4 * sizeof(MsghdrX));
+    for (int i = 0; i < 4; ++i) {
+      memcpy(gmem + 5200 + i * 16, "msg", 3);
+      gmem[5200 + i * 16 + 3] = static_cast<uint8_t>('0' + i);
+      biov[i] = {gmem + 5200 + i * 16, 4};
+      bmsg[i].name = G(kAddr);
+      bmsg[i].name_len = 16;
+      bmsg[i].iov = G(5600 + i * sizeof(iovec));
+      bmsg[i].count = 1;
+    }
+    r = call(B_sendmsg_x, {static_cast<uint64_t>(u), G(6000), 4, 0});
+    check("sendmsg_x fast-path batch of 4", r.err == 0 && r.v0 == 4 && bmsg[3].datalen == 4);
+
+    memset(gmem + 6400, 0, 64);
+    auto* briov = P<iovec>(6600);
+    auto* brmsg = P<MsghdrX>(7000);
+    memset(brmsg, 0, 5 * sizeof(MsghdrX));
+    for (int i = 0; i < 5; ++i) {
+      briov[i] = {gmem + 6400 + i * 16, 16};
+      brmsg[i].iov = G(6600 + i * sizeof(iovec));
+      brmsg[i].count = 1;
+    }
+    r = call(B_recvmsg_x, {static_cast<uint64_t>(u), G(7000), 5, 0});
+    check("recvmsg_x fast-path batch of 4/5",
+          r.err == 0 && r.v0 == 4 && brmsg[0].datalen == 4 && brmsg[3].datalen == 4 &&
+          memcmp(gmem + 6400, "msg0", 4) == 0 && memcmp(gmem + 6448, "msg3", 4) == 0);
     close(u);
   }
 

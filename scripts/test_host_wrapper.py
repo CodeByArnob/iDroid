@@ -37,6 +37,7 @@ EXPECTED_HOST_ORDER = [
     "codesigntest",
     "sysctltest",
     "migtest",
+    "dnstest",
     "framehinttest",
     "peerwatchtest",
     "keventidletest",

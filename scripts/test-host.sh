@@ -52,6 +52,7 @@ HOST_TESTS="
   codesigntest
   sysctltest
   migtest
+  dnstest
   framehinttest
   peerwatchtest
   keventidletest
@@ -161,6 +162,7 @@ if [ -x "$CXX" ]; then
   link_test codesigntest   tests/host/codesigntest.cpp
   link_test sysctltest     tests/host/sysctltest.cpp
   link_test migtest        tests/host/migtest.cpp
+  link_test dnstest        tests/host/dnstest.cpp
   link_test framehinttest  tests/host/framehinttest.cpp -ldl
   link_test peerwatchtest  tests/host/peerwatchtest.cpp
   link_test keventidletest tests/host/keventidletest.cpp "$OBJ/kevent.o" "$OBJ/commpage.o" "$OBJ/counter.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/log.o"
@@ -248,6 +250,10 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/migtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     tests/host/migtest.cpp -o build/host/migtest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/dnstest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
+    tests/host/dnstest.cpp -o build/host/dnstest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/framehinttest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \

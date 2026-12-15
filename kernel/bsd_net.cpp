@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE  // sendmmsg / recvmmsg / MSG_WAITFORONE
+#endif
+
 // Darwin Internet sockets and Network.framework's network path queries.
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -7,6 +11,7 @@
 #include <fcntl.h>
 #include <linux/tcp.h>
 #include <net/if.h>
+#include <poll.h>
 #include <sys/eventfd.h>
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
@@ -15,6 +20,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -31,6 +37,7 @@
 
 #include "commpage.h"
 #include "darwin.h"
+#include "dns_helpers.h"
 #include "gen/trap_names.inc"
 #include "identity.h"
 #include "kevent.h"
@@ -1762,6 +1769,53 @@ constexpr uint64_t kRouteGraceTicks = 15ull * commpage::kFrequency;
 uint64_t g_route_last_up = 0;      // guarded by g_necp_lock
 uint32_t g_route_last_source = 0;  // guarded by g_necp_lock
 bool g_route_seen_up = false;      // guarded by g_necp_lock
+dns::DnsCache g_dns_cache;
+
+uint64_t dns_now_ms() {
+  timespec ts{};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<uint64_t>(ts.tv_sec) * 1000ull + static_cast<uint64_t>(ts.tv_nsec / 1000000ull);
+}
+
+void sync_dns_files() {
+  static std::mutex lock;
+  static bool initialized = false;
+  struct FileSig {
+    bool present = false;
+    ino_t ino = 0;
+    off_t size = 0;
+    timespec mtime{};
+  };
+  static FileSig prev_v4{}, prev_dns{};
+  auto stat_sig = [](const char* suffix) {
+    char p[path::kMax + 32];
+    snprintf(p, sizeof p, "%s/../%s", path::root(), suffix);
+    struct stat st{};
+    FileSig sig{};
+    sig.present = stat(p, &st) == 0;
+    if (sig.present) {
+      sig.ino = st.st_ino;
+      sig.size = st.st_size;
+      sig.mtime = st.st_mtim;
+    }
+    return sig;
+  };
+  auto eq = [](const FileSig& a, const FileSig& b) {
+    return a.present == b.present &&
+           (!a.present || (a.ino == b.ino && a.size == b.size &&
+                           a.mtime.tv_sec == b.mtime.tv_sec &&
+                           a.mtime.tv_nsec == b.mtime.tv_nsec));
+  };
+  FileSig cur_v4 = stat_sig("network-v4");
+  FileSig cur_dns = stat_sig("network-dns");
+  std::lock_guard<std::mutex> guard(lock);
+  if (initialized && (!eq(cur_v4, prev_v4) || !eq(cur_dns, prev_dns))) {
+    g_dns_cache.bump_epoch();
+  }
+  prev_v4 = cur_v4;
+  prev_dns = cur_dns;
+  initialized = true;
+}
 
 void refresh_route() {
   uint32_t source = net_ipv4_source();
@@ -1782,6 +1836,7 @@ void refresh_route() {
       g_route_last_source = 0;
     }
   }
+  bool any_changed = false;
   for (auto& desc : g_necp) {
     auto& state = *desc.state;
     shm::Hold hold(state.lock);
@@ -1789,11 +1844,13 @@ void refresh_route() {
     // while its source address changes. Compare that too, so clients re-evaluate
     // their flows instead of keeping the old path.
     if (up == state.up && source == state.source) continue;
+    any_changed = true;
     state.up = up;
     state.source = source;
     for (auto& c : state.clients()) c.read = false;
     state.sync(desc.fds.front().number);
   }
+  if (any_changed) g_dns_cache.bump_epoch();
 }
 
 Sys necp_open() {
@@ -1955,21 +2012,18 @@ Sys necp_action(const uint64_t* a) {
   state.sync(fd);
   return result;
 }
-// Minimal RFC 1035 IPv4 A-record fallback for an unreachable Android resolver socket
-// or a plain Linux host without that socket and without static glibc NSS.
-void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t cap, size_t* len) {
-  // A fully qualified name can have a final dot after its 253 characters.
-  if (name_len && name[name_len - 1] == '.') --name_len;
-  if (cap < 4 || name_len == 0 || name_len > 253) return;
+// Multiplexed RFC 1035 A/AAAA fallback using non-blocking UDP sockets and staggered hedging
+// (200 ms per server, 2500 ms overall budget instead of sequential 3 s stalls per unreachable server).
+void resolve_linux_dns(int family, const char* name, size_t name_len, uint8_t* out, size_t cap, size_t* len) {
+  *len = 0;
+  size_t unit = family == AF_INET ? 4 : family == AF_INET6 ? 16 : 0;
+  if (!unit || cap < unit || name_len == 0 || name_len > 254) return;
   char host[256];
-  memcpy(host, name, name_len);
-  host[name_len] = 0;
-  in_addr literal{};
-  if (inet_pton(AF_INET, host, &literal) == 1) {
-    memcpy(out, &literal, 4);
-    *len = 4;
-    return;
-  }
+  size_t hlen = name_len;
+  if (hlen && name[hlen - 1] == '.') --hlen;
+  if (hlen == 0 || hlen > 253) return;
+  memcpy(host, name, hlen);
+  host[hlen] = 0;
 
   struct Nameserver {
     sockaddr_storage addr{};
@@ -2038,99 +2092,261 @@ void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t 
   uint8_t pkt[512];
   uint16_t txid = 0;
   if (!fill_random(reinterpret_cast<uint8_t*>(&txid), sizeof txid)) return;
-  memset(pkt, 0, 12);
-  pkt[0] = static_cast<uint8_t>(txid >> 8);
-  pkt[1] = static_cast<uint8_t>(txid & 0xff);
-  pkt[2] = 0x01;  // RD = 1
-  pkt[5] = 0x01;  // QDCOUNT = 1
-  size_t qlen = 12;
-  const char* p = host;
-  while (*p) {
-    const char* dot = strchr(p, '.');
-    size_t l = dot ? static_cast<size_t>(dot - p) : strlen(p);
-    if (l == 0) { if (!dot) break; p = dot + 1; continue; }
-    if (l > 63 || qlen + 1 + l + 5 > sizeof pkt) return;
-    pkt[qlen++] = static_cast<uint8_t>(l);
-    memcpy(pkt + qlen, p, l);
-    qlen += l;
-    if (!dot) break;
-    p = dot + 1;
+  size_t qlen = dns::build_query(family, std::string_view(host, hlen), txid, pkt, sizeof pkt);
+  if (!qlen) return;
+
+  pollfd pfds[4]{};
+  bool sent_mask[4]{};
+  for (int i = 0; i < nservers; ++i) {
+    int fd = socket(servers[i].family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    pfds[i].fd = fd;
+    pfds[i].events = POLLIN;
+    if (fd >= 0 && connect(fd, reinterpret_cast<const sockaddr*>(&servers[i].addr), servers[i].len) != 0 &&
+        errno != EINPROGRESS) {
+      close(fd);
+      pfds[i].fd = -1;
+    }
   }
-  pkt[qlen++] = 0;
-  pkt[qlen++] = 0; pkt[qlen++] = 1;  // QTYPE = A
-  pkt[qlen++] = 0; pkt[qlen++] = 1;  // QCLASS = IN
 
-  auto skip_name = [](const uint8_t* buf, size_t blen, size_t off) -> size_t {
-    for (int hops = 0; hops < 64 && off < blen; ++hops) {
-      uint8_t b = buf[off];
-      if (b == 0) return off + 1;
-      if ((b & 0xc0) == 0xc0) return (off + 2 <= blen) ? off + 2 : blen + 1;
-      off += 1 + b;
+  auto try_send = [&](int idx) {
+    if (pfds[idx].fd < 0 || sent_mask[idx]) return;
+    sent_mask[idx] = true;
+    ssize_t wr = send(pfds[idx].fd, pkt, qlen, MSG_NOSIGNAL);
+    if (wr != static_cast<ssize_t>(qlen)) {
+      close(pfds[idx].fd);
+      pfds[idx].fd = -1;
     }
-    return blen + 1;
   };
 
-  auto question_matches = [&](const uint8_t* resp, size_t rlen) -> bool {
-    if (rlen < qlen) return false;
-    // Compare QNAME labels case-insensitively and QTYPE/QCLASS exactly.
-    size_t off = 12;
-    while (off < qlen - 4) {
-      uint8_t lbl = pkt[off];
-      if (resp[off] != lbl) return false;
-      ++off;
-      if (lbl == 0) break;
-      if (off + lbl > qlen - 4) return false;
-      for (uint8_t k = 0; k < lbl; ++k) {
-        if (tolower(static_cast<unsigned char>(resp[off + k])) !=
-            tolower(static_cast<unsigned char>(pkt[off + k])))
-          return false;
+  try_send(0);
+  int next_to_send = 1;
+  const uint64_t start_ms = dns_now_ms();
+  const uint64_t deadline_ms = start_ms + 2500;
+  bool resolved = false;
+  for (;;) {
+    int active = 0;
+    for (int i = 0; i < nservers; ++i)
+      if (pfds[i].fd >= 0 && sent_mask[i]) ++active;
+    if (active == 0) {
+      while (next_to_send < nservers && pfds[next_to_send].fd < 0) ++next_to_send;
+      if (next_to_send >= nservers) break;
+      try_send(next_to_send++);
+      continue;
+    }
+    uint64_t now = dns_now_ms();
+    if (now >= deadline_ms) break;
+    uint64_t hedge_at = start_ms + static_cast<uint64_t>(next_to_send) * 200;
+    while (next_to_send < nservers && now >= hedge_at) {
+      try_send(next_to_send++);
+      hedge_at = start_ms + static_cast<uint64_t>(next_to_send) * 200;
+    }
+    int wait_ms = static_cast<int>(std::min<uint64_t>(
+        deadline_ms - now,
+        next_to_send < nservers && hedge_at > now ? hedge_at - now : deadline_ms - now));
+    int pr = poll(pfds, static_cast<nfds_t>(nservers), wait_ms);
+    if (pr < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    if (pr > 0) {
+      for (int i = 0; i < nservers; ++i) {
+        if (pfds[i].fd < 0) continue;
+        if (pfds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+          close(pfds[i].fd);
+          pfds[i].fd = -1;
+          continue;
+        }
+        if (!(pfds[i].revents & POLLIN)) continue;
+        uint8_t resp[512];
+        ssize_t r = recv(pfds[i].fd, resp, sizeof resp, 0);
+        if (r >= 12 && dns::parse_response(resp, static_cast<size_t>(r), pkt, qlen, family, out, cap, len)) {
+          resolved = true;
+          break;
+        }
+        close(pfds[i].fd);
+        pfds[i].fd = -1;
       }
-      off += lbl;
     }
-    return off == qlen - 4 && memcmp(resp + off, pkt + off, 4) == 0;
-  };
+    if (resolved) break;
+  }
+  for (int i = 0; i < nservers; ++i)
+    if (pfds[i].fd >= 0) close(pfds[i].fd);
+}
 
-  for (int s = 0; s < nservers && *len == 0; ++s) {
-    int fd = socket(servers[s].family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) continue;
-    timeval tv{3, 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-    uint8_t resp[512];
-    ssize_t r = -1;
-    if (connect(fd, reinterpret_cast<const sockaddr*>(&servers[s].addr), servers[s].len) == 0 &&
-        send(fd, pkt, qlen, MSG_NOSIGNAL) == static_cast<ssize_t>(qlen)) {
-      r = recv(fd, resp, sizeof resp, 0);
-    }
+bool read_exact_fd(int fd, void* dst, size_t n) {
+  auto* p = static_cast<uint8_t*>(dst);
+  size_t off = 0;
+  while (off < n) {
+    ssize_t r = recv(fd, p + off, n - off, 0);
+    if (r < 0 && errno == EINTR) continue;
+    if (r <= 0) return false;
+    off += static_cast<size_t>(r);
+  }
+  return true;
+}
+
+bool write_exact_fd(int fd, const void* src, size_t n) {
+  const auto* p = static_cast<const uint8_t*>(src);
+  size_t off = 0;
+  while (off < n) {
+    ssize_t w = send(fd, p + off, n - off, MSG_NOSIGNAL);
+    if (w < 0 && errno == EINTR) continue;
+    if (w <= 0) return false;
+    off += static_cast<size_t>(w);
+  }
+  return true;
+}
+
+// Queries Android's active network resolver through app/DnsLink (`<root>/../dns.sock`).
+// Returns true if the bridge answered definitively (respecting Private DNS and VPN routing).
+bool resolve_app_bridge(const char* name, size_t name_len, int family, uint8_t* out, size_t cap, size_t* len) {
+  *len = 0;
+  sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
+  int plen = snprintf(addr.sun_path, sizeof addr.sun_path, "%s/../dns.sock", path::root());
+  if (plen <= 0 || static_cast<size_t>(plen) >= sizeof addr.sun_path) return false;
+  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) return false;
+  timeval tv{4, 0};
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+  socklen_t alen = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + plen + 1);
+  if (connect(fd, reinterpret_cast<const sockaddr*>(&addr), alen) != 0) {
     close(fd);
-    if (r < 12) continue;
-    size_t rlen = static_cast<size_t>(r);
-    if (resp[0] != pkt[0] || resp[1] != pkt[1]) continue;
-    if ((resp[2] & 0x80) == 0) continue;  // QR must be response (1)
-    if ((resp[2] & 0x78) != 0) continue;  // OPCODE must be QUERY (0)
-    if ((resp[2] & 0x02) != 0) continue;  // TC truncated
-    if ((resp[3] & 0x0f) != 0) continue;  // RCODE != NOERROR
-    uint16_t qd = static_cast<uint16_t>((resp[4] << 8) | resp[5]);
-    uint16_t an = static_cast<uint16_t>((resp[6] << 8) | resp[7]);
-    if (qd != 1 || !question_matches(resp, rlen)) continue;
-    size_t off = qlen;
-    for (uint16_t i = 0; i < an && off < rlen && *len + 4 <= cap; ++i) {
-      off = skip_name(resp, rlen, off);
-      if (off + 10 > rlen) break;
-      uint16_t rtype = static_cast<uint16_t>((resp[off] << 8) | resp[off + 1]);
-      uint16_t rclass = static_cast<uint16_t>((resp[off + 2] << 8) | resp[off + 3]);
-      uint16_t rdlen = static_cast<uint16_t>((resp[off + 8] << 8) | resp[off + 9]);
-      off += 10;
-      if (off + rdlen > rlen) break;
-      if (rtype == 1 && rclass == 1 && rdlen == 4) {
-        memcpy(out + *len, resp + off, 4);
+    return false;
+  }
+  uint8_t req[4 + 256];
+  size_t rlen = dns::encode_bridge_request(dns::kBridgeAny, std::string_view(name, name_len), req, sizeof req);
+  uint8_t hdr[4]{};
+  if (!rlen || !write_exact_fd(fd, req, rlen) || !read_exact_fd(fd, hdr, sizeof hdr)) {
+    close(fd);
+    return false;
+  }
+  uint8_t n4 = hdr[2], n6 = hdr[3];
+  if (hdr[0] != dns::kBridgeVersion || n4 > dns::kBridgeMaxAddrs || n6 > dns::kBridgeMaxAddrs) {
+    close(fd);
+    return false;
+  }
+  size_t pay_len = static_cast<size_t>(n4) * 4 + static_cast<size_t>(n6) * 16;
+  uint8_t payload[dns::kBridgeMaxAddrs * 20]{};
+  if (pay_len && !read_exact_fd(fd, payload, pay_len)) {
+    close(fd);
+    return false;
+  }
+  close(fd);
+
+  uint8_t v4[dns::kBridgeMaxAddrs * 4]{};
+  uint8_t v6[dns::kBridgeMaxAddrs * 16]{};
+  size_t l4 = 0, l6 = 0;
+  if (!dns::decode_bridge_response(hdr, payload, pay_len, v4, sizeof v4, &l4, v6, sizeof v6, &l6)) {
+    return false;
+  }
+  uint64_t now = dns_now_ms();
+  g_dns_cache.store(AF_INET, std::string_view(name, name_len), now, v4, l4);
+  g_dns_cache.store(AF_INET6, std::string_view(name, name_len), now, v6, l6);
+  if (family == AF_INET && l4 && cap >= 4) {
+    size_t fit = std::min<size_t>(l4, (cap / 4) * 4);
+    memcpy(out, v4, fit);
+    *len = fit;
+  } else if (family == AF_INET6 && l6 && cap >= 16) {
+    size_t fit = std::min<size_t>(l6, (cap / 16) * 16);
+    memcpy(out, v6, fit);
+    *len = fit;
+  }
+  return true;
+}
+
+bool resolve_dnsproxyd(const char* name, size_t name_len, int family, uint8_t* out, size_t cap, size_t* len) {
+  *len = 0;
+  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) return false;
+  timeval tv{5, 0};
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+  sockaddr_un server{AF_UNIX, "/dev/socket/dnsproxyd"};
+  char query[320];
+  int n = snprintf(query, sizeof query, "getaddrinfo %.*s ^ 0 %d 1 6 0", int(name_len), name, family) + 1;
+  char status[4];
+  bool connected = connect(fd, reinterpret_cast<sockaddr*>(&server), sizeof server) == 0;
+  if (connected && send(fd, query, n, MSG_NOSIGNAL) == n && recv(fd, status, 4, MSG_WAITALL) == 4 &&
+      !memcmp(status, "222", 4)) {
+    uint32_t present = 0;
+    if (family == AF_INET) {
+      struct Result4 { uint32_t header[5]; sockaddr_in addr; uint32_t canon_len; } result;
+      static_assert(sizeof(Result4) == 40);
+      while (*len + 4 <= cap && recv(fd, &present, sizeof present, MSG_WAITALL) == sizeof present && present &&
+             recv(fd, &result, sizeof result, MSG_WAITALL) == sizeof result &&
+             ntohl(result.header[4]) == sizeof(sockaddr_in) &&
+             result.addr.sin_family == AF_INET && !result.canon_len) {
+        memcpy(out + *len, &result.addr.sin_addr, 4);
         *len += 4;
       }
-      off += rdlen;
+    } else if (family == AF_INET6) {
+      struct Result6 { uint32_t header[5]; sockaddr_in6 addr; uint32_t canon_len; } result;
+      static_assert(sizeof(Result6) == 52);
+      while (*len + 16 <= cap && recv(fd, &present, sizeof present, MSG_WAITALL) == sizeof present && present &&
+             recv(fd, &result, sizeof result, MSG_WAITALL) == sizeof result &&
+             ntohl(result.header[4]) == sizeof(sockaddr_in6) &&
+             result.addr.sin6_family == AF_INET6 && !result.canon_len) {
+        memcpy(out + *len, &result.addr.sin6_addr, 16);
+        *len += 16;
+      }
     }
   }
+  close(fd);
+  return connected;
 }
 }  // namespace
+
+Sys resolve_host(int family, const uint64_t* a) {
+  if (!a[5] || a[5] > 254) return Sys::fail(d::EINVAL_);
+  if (!vm::range_in_guest(a[4], a[5]) || !vm::range_in_guest(a[3], sizeof(size_t)))
+    return Sys::fail(d::EFAULT_);
+  const char* name = gp<char>(a[4]);
+  for (size_t i = 0; i < a[5]; ++i)
+    if (static_cast<unsigned char>(name[i]) <= ' ' || name[i] == '"' || name[i] == '\\')
+      return Sys::fail(d::EINVAL_);
+  auto* len = gp<size_t>(a[3]);
+  size_t cap = *len;
+  *len = 0;
+  size_t unit = family == AF_INET ? 4 : 16;
+  if (cap < unit) return Sys::ok();
+  if (!vm::range_in_guest(a[2], cap)) return Sys::fail(d::EFAULT_);
+  uint8_t* out = gp<uint8_t>(a[2]);
+
+  // Fast path 1: literal IPv4 / IPv6 address resolves with zero sockets or IPC.
+  char lit_host[256];
+  size_t lit_len = a[5];
+  if (lit_len && name[lit_len - 1] == '.') --lit_len;
+  if (lit_len > 0 && lit_len <= 253) {
+    memcpy(lit_host, name, lit_len);
+    lit_host[lit_len] = 0;
+    uint8_t addr_buf[16];
+    if (inet_pton(family, lit_host, addr_buf) == 1) {
+      memcpy(out, addr_buf, unit);
+      *len = unit;
+      return Sys::ok();
+    }
+  }
+
+  // Fast path 2: per-process TTL cache, synchronized with network-v4 / network-dns changes.
+  sync_dns_files();
+  if (g_dns_cache.lookup(family, std::string_view(name, a[5]), dns_now_ms(), out, cap, len)) {
+    return Sys::ok();
+  }
+
+  // Resolution hierarchy:
+  // 1) App DNS bridge (<root>/../dns.sock) - bypasses dnsproxyd SELinux blocks and uses active Private DNS/VPN.
+  // 2) Android netd /dev/socket/dnsproxyd (for shell target or when app bridge is absent).
+  // 3) Multiplexed non-blocking UDP DNS fallback (for Linux hosts or unreachable dnsproxyd).
+  if (!resolve_app_bridge(name, a[5], family, out, cap, len)) {
+    if (!resolve_dnsproxyd(name, a[5], family, out, cap, len)) {
+      resolve_linux_dns(family, name, a[5], out, cap, len);
+    }
+    g_dns_cache.store(family, std::string_view(name, a[5]), dns_now_ms(), out, *len);
+  }
+  return Sys::ok();
+}
 
 bool net_loopback(const sockaddr_storage& addr) { return loopback(addr); }
 
@@ -2334,59 +2550,101 @@ void net_lo_closed(int port) {
   if (port >= 0 && lo_name(static_cast<uint32_t>(port), &un, &len, dir) && lo_stale(un, len)) unlink(un.sun_path);
 }
 
-// The static NDK resolver cannot query this phone's DNS. Use Android's resolver
-// socket for AF_INET / SOCK_STREAM results, with the app's default network,
-// falling back to /etc/resolv.conf UDP DNS queries on standard Linux hosts.
-Sys resolve4(const uint64_t* a) {
-  if (!a[5] || a[5] > 254) return Sys::fail(d::EINVAL_);
-  if (!vm::range_in_guest(a[4], a[5]) || !vm::range_in_guest(a[3], sizeof(size_t)))
-    return Sys::fail(d::EFAULT_);
-  const char* name = gp<char>(a[4]);
-  for (size_t i = 0; i < a[5]; ++i)
-    if (static_cast<unsigned char>(name[i]) <= ' ' || name[i] == '"' || name[i] == '\\')
-      return Sys::fail(d::EINVAL_);
-  auto* len = gp<size_t>(a[3]);
-  size_t cap = *len;
-  *len = 0;
-  if (!cap) return Sys::ok();
-  if (!vm::range_in_guest(a[2], cap)) return Sys::fail(d::EFAULT_);
-  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-  if (fd < 0) return Sys::fail(d::err(errno));
-  timeval tv{5, 0};
-  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-  sockaddr_un server{AF_UNIX, "/dev/socket/dnsproxyd"};
-  char query[320];
-  int n = snprintf(query, sizeof query, "getaddrinfo %.*s ^ 0 2 1 6 0", int(a[5]), name) + 1;
-  char status[4];
-  bool used_android_dns = false;
-  if (connect(fd, reinterpret_cast<sockaddr*>(&server), sizeof server) == 0) {
-    used_android_dns = true;
-    if (send(fd, query, n, MSG_NOSIGNAL) == n && recv(fd, status, 4, MSG_WAITALL) == 4 &&
-        !memcmp(status, "222", 4)) {
-      // Presence, flags, family, type, protocol and address length are big-endian.
-      // The sockaddr itself is native. No canonical name was requested.
-      uint32_t present;
-      struct Result { uint32_t header[5]; sockaddr_in addr; uint32_t canon_len; } result;
-      static_assert(sizeof(Result) == 40);
-      while (*len + 4 <= cap && recv(fd, &present, sizeof present, MSG_WAITALL) == sizeof present && present &&
-             recv(fd, &result, sizeof result, MSG_WAITALL) == sizeof result &&
-             ntohl(result.header[4]) == sizeof(sockaddr_in) &&
-             result.addr.sin_family == AF_INET && !result.canon_len) {
-        memcpy(gp<uint8_t>(a[2]) + *len, &result.addr.sin_addr, 4);
-        *len += 4;
+Sys resolve4(const uint64_t* a) { return resolve_host(AF_INET, a); }
+Sys resolve6(const uint64_t* a) { return resolve_host(AF_INET6, a); }
+
+namespace {
+bool batch_socket_messages(int fd, uint64_t array_addr, uint64_t count, int flags, bool receive, Sys* out) {
+  struct Header {
+    uint64_t name;
+    uint32_t name_len;
+    iovec* iov;
+    int32_t count;
+    uint64_t control;
+    uint32_t control_len, flags;
+  };
+  constexpr uint64_t kSize = 56;
+  std::vector<Address> peers(count);
+  std::vector<mmsghdr> msgs(count);
+  for (uint64_t i = 0; i < count; ++i) {
+    auto& h = *gp<Header>(array_addr + i * kSize);
+    if (h.control && h.control_len) return false;
+    if (h.count < 0 || h.count > 1024) {
+      if (!i) { *out = Sys::fail(d::EINVAL_); return true; }
+      return false;
+    }
+    if (h.count > 0) {
+      uint64_t iov_addr = reinterpret_cast<uint64_t>(h.iov);
+      if (!vm::range_in_guest(iov_addr, static_cast<uint64_t>(h.count) * sizeof(iovec))) {
+        if (!i) { *out = Sys::fail(d::EFAULT_); return true; }
+        return false;
+      }
+      for (int32_t k = 0; k < h.count; ++k) {
+        uint64_t base = reinterpret_cast<uint64_t>(h.iov[k].iov_base);
+        if (h.iov[k].iov_len && !vm::range_in_guest(base, h.iov[k].iov_len)) {
+          if (!i) { *out = Sys::fail(d::EFAULT_); return true; }
+          return false;
+        }
       }
     }
+    if (h.name) {
+      if (receive) {
+        if (!vm::range_in_guest(h.name, std::min(h.name_len, kAddressMax))) {
+          if (!i) { *out = Sys::fail(d::EFAULT_); return true; }
+          return false;
+        }
+      } else {
+        int e = peers[i].read(h.name, h.name_len);
+        if (e) {
+          if (!i) { *out = Sys::fail(e); return true; }
+          return false;
+        }
+        if (peers[i].storage.ss_family == AF_INET) {
+          const auto& in = reinterpret_cast<const sockaddr_in&>(peers[i].storage);
+          if (ntohl(in.sin_addr.s_addr) == kLoopback && ntohs(in.sin_port) < kLoPrivileged) return false;
+        }
+      }
+      msgs[i].msg_hdr.msg_name = peers[i].ptr();
+      msgs[i].msg_hdr.msg_namelen = peers[i].len;
+    }
+    msgs[i].msg_hdr.msg_iov = h.iov;
+    msgs[i].msg_hdr.msg_iovlen = static_cast<size_t>(h.count);
   }
-  close(fd);
-  // Only an unreachable resolver socket falls back: a connected dnsproxyd that
-  // answers nothing (a negative answer, or strict Private DNS refusing plain
-  // queries) is Android's answer to respect, not a cue to retry over UDP.
-  if (!used_android_dns) {
-    resolve4_linux_dns(name, a[5], gp<uint8_t>(a[2]), cap, len);
+
+  int n = 0;
+  if (!receive) {
+    n = sendmmsg(fd, msgs.data(), static_cast<unsigned int>(count), flags | MSG_NOSIGNAL);
+    if (n < 0) { *out = Sys::fail(d::err(errno)); return true; }
+  } else {
+    int rflags = (flags & MSG_DONTWAIT) ? flags : (flags | MSG_WAITFORONE);
+    n = recvmmsg(fd, msgs.data(), static_cast<unsigned int>(count), rflags, nullptr);
+    if (n < 0) {
+      if (errno == EFAULT) return false;  // Let socket_message retry with memobj::prepare_write
+      *out = Sys::fail(d::err(errno));
+      return true;
+    }
   }
-  return Sys::ok();
+  for (int i = 0; i < n; ++i) {
+    uint64_t m = array_addr + static_cast<uint64_t>(i) * kSize;
+    auto& h = *gp<Header>(m);
+    if (receive) {
+      if (h.name) {
+        peers[i].len = msgs[i].msg_hdr.msg_namelen;
+        peers[i].write(gp<void>(h.name), &h.name_len);
+      }
+      h.control_len = 0;
+      uint32_t mflags = static_cast<uint32_t>(msgs[i].msg_hdr.msg_flags);
+      h.flags = ((mflags & MSG_OOB) ? 0x1u : 0u) |
+                ((mflags & MSG_EOR) ? 0x8u : 0u) |
+                ((mflags & MSG_TRUNC) ? 0x10u : 0u);
+    }
+    uint64_t datalen = static_cast<uint64_t>(msgs[i].msg_len);
+    memcpy(gp<uint8_t>(m) + 48, &datalen, sizeof datalen);
+  }
+  *out = Sys::ok(static_cast<uint64_t>(n));
+  return true;
 }
+}  // namespace
 
 bool net_call(int n, const uint64_t* a, Sys* out) {
   int fd = a[0];
@@ -2527,8 +2785,8 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
     }
     case B_recvmsg_x: case B_sendmsg_x: {
       // Batches of datagrams (Network.framework's UDP: QUIC, DNS). struct msghdr_x is
-      // Darwin's msghdr and then size_t msg_datalen: one message at a time through
-      // socket_message, the ones after the first without waiting, as XNU does.
+      // Darwin's msghdr and then size_t msg_datalen: use sendmmsg/recvmmsg fast path for
+      // ordinary multi-datagram UDP/IP batches and fall back to per-message handling otherwise.
       constexpr uint64_t kSize = 56;
       const bool receive = n == B_recvmsg_x;
       if (!receive && torch::is_inherited_writable(fd)) {
@@ -2541,6 +2799,11 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         return true;
       }
       int flags = message_flags(a[3]);
+      bool nonblock = receive || (flags & MSG_DONTWAIT) != 0 || ((fcntl(fd, F_GETFL) & O_NONBLOCK) != 0);
+      if (count > 1 && nonblock && !net_ctl_fd(fd) && !is_inert_ctl(fd) && !local_dgram(fd) &&
+          lo_bound_port(fd) < 0 && batch_socket_messages(fd, a[1], count, flags, receive, out)) {
+        return true;
+      }
       uint64_t done = 0;
       for (; done < count; ++done) {
         uint64_t m = a[1] + done * kSize;

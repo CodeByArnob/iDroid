@@ -519,9 +519,11 @@ final class WifiLink {
         b.put(associated ? security : SEC_UNKNOWN);
         b.put(new byte[9]);  // reserved
 
+        byte[] payload = b.array();
         synchronized (lock) {
             if (!started) return;
-            last = b.array();
+            if (last != null && java.util.Arrays.equals(last, payload)) return;
+            last = payload;
             fresh = true;
             lock.notifyAll();
         }

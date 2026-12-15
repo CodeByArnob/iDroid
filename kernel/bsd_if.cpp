@@ -9,11 +9,14 @@
 #include <linux/rtnetlink.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <vector>
 
 #include "darwin.h"
@@ -95,7 +98,7 @@ uint32_t ipv4_source(uint32_t destination) {
   return ok ? src.sin_addr.s_addr : 0;
 }
 
-NetIfInfo net_if_info() {
+NetIfInfo net_if_info_uncached() {
   NetIfInfo info;
   const uint32_t dest = htonl(0xc0000201);
   info.addr = ipv4_source(dest);
@@ -135,6 +138,58 @@ NetIfInfo net_if_info() {
   if (!found) return {};
   info.gateway = gateway_to(dest, info.addr, info.has_default);
   return info;
+}
+
+uint64_t monotonic_ms() {
+  timespec ts{};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<uint64_t>(ts.tv_sec) * 1000ull + static_cast<uint64_t>(ts.tv_nsec / 1000000ull);
+}
+
+// Cache NetIfInfo briefly so bursts of configd/getifaddrs/SIOCGIF* calls reuse one
+// snapshot while invalidating immediately whenever network-v4 is replaced.
+NetIfInfo net_if_info() {
+  static std::mutex lock;
+  static NetIfInfo cached{};
+  static uint64_t cached_at_ms = 0;
+  static uint64_t last_stat_ms = 0;
+  static bool have_cached = false;
+  static bool had_file = false;
+  static ino_t file_ino = 0;
+  static off_t file_size = 0;
+  static timespec file_mtime{};
+
+  const uint64_t now = monotonic_ms();
+  std::lock_guard<std::mutex> guard(lock);
+  if (have_cached && now - cached_at_ms < 250) {
+    if (now - last_stat_ms < 25) return cached;
+    last_stat_ms = now;
+    char file[path::kMax + 32];
+    snprintf(file, sizeof file, "%s/../network-v4", path::root());
+    struct stat st{};
+    bool has_file = stat(file, &st) == 0;
+    if (has_file == had_file &&
+        (!has_file || (st.st_ino == file_ino && st.st_size == file_size &&
+                       st.st_mtim.tv_sec == file_mtime.tv_sec &&
+                       st.st_mtim.tv_nsec == file_mtime.tv_nsec))) {
+      return cached;
+    }
+  }
+
+  cached = net_if_info_uncached();
+  have_cached = true;
+  cached_at_ms = now;
+  last_stat_ms = now;
+  char file[path::kMax + 32];
+  snprintf(file, sizeof file, "%s/../network-v4", path::root());
+  struct stat st{};
+  had_file = stat(file, &st) == 0;
+  if (had_file) {
+    file_ino = st.st_ino;
+    file_size = st.st_size;
+    file_mtime = st.st_mtim;
+  }
+  return cached;
 }
 
 Sys read_blob(const void* data, uint64_t len, uint64_t oldp, uint64_t oldlenp) {
