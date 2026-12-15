@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-# iOS Runtime Next — Source Map
+# iOS Runtime Next: Source Map
 
 Baseline commit: `aece28c4397b62867bc1e15aee2493803c16ffad` (`upstream/main` / `origin/main`).
 
@@ -36,7 +36,7 @@ Baseline commit: `aece28c4397b62867bc1e15aee2493803c16ffad` (`upstream/main` / `
 | `kernel/bsd_fd.cpp` | `getdirentries64` translation from Linux `getdents64` |
 | `kernel/bsd_fs.cpp` | Filesystem syscalls (`statfs64`, `clone_tree`, `getattrlist*`, `setattrlist*`, inode-to-path cache, `poll`/`select`/`pselect`, `shm_*`/`sem_*`, xattrs) |
 | `kernel/bsd_lock.cpp` | `do_fcntl_lock` Darwin `flock` to Linux `flock64` / `F_OFD_*` translation |
-| `kernel/bsd_net.cpp` | BSD sockets, `resolve4` (`/dev/socket/dnsproxyd` + `resolve4_linux_dns`), private privileged loopback UDP (`lo_route`/`lo_convert`), `PF_SYSTEM` `ntstat`, `NECP`, `connectx`, `sendmsg_x`/`recvmsg_x` |
+| `kernel/bsd_net.cpp`, `kernel/dns_helpers.h` | BSD sockets, RFC 1035 parser/cache, Android `dns.sock` bridge + `/dev/socket/dnsproxyd` + multiplexed UDP fallback (`resolve4`/`resolve6`), private privileged loopback UDP (`lo_route`/`lo_convert`), `PF_SYSTEM` `ntstat`, `NECP`, `connectx`, `sendmsg_x`/`recvmsg_x` (`sendmmsg`/`recvmmsg` fast path) |
 | `kernel/bsd_if.cpp` | `en0` / `lo0` interface enumeration (`NET_RT_IFLIST*`, `NET_RT_DUMP*`, `IFMIB`), `SIOCGIF*` ioctls, `SIOCGCONNINFO64`, `network-v4` / netlink route lookups |
 | `kernel/bsd_proc.cpp` | `proc_info` / `proc_info_extended_id` (`LISTPIDS`, `PIDINFO`, `PIDFDINFO`, `PIDRUSAGE`, `SET_DYLD_IMAGES`) |
 | `kernel/bsd_sysctl.cpp` | `sysctl` / `sysctlbyname` tables, `copy_in`/`copy_out`, `KERN_PROC_PID`, `KERN_PROCARGS2`, `net.idroid.{resolve4,location,motion}` |
@@ -85,7 +85,7 @@ Baseline commit: `aece28c4397b62867bc1e15aee2493803c16ffad` (`upstream/main` / `
 | **Setup & Firmware** | `SetupActivity.java`, `Setup.java`, `DownloadService.java`, `FirmwareDownload.java`, `FirmwareRange.java`, `FirmwareChunkLog.java`, `FirmwareStaging.java`, `FirmwareInstall.java`, `GuestFiles.java`, `BundleAssets.java`, `Locales.java`, `PosterCache.java`, `PhoneDisplay.java` |
 | **Display & Input** | `PanelView.java`, `PanelLink.java`, `PanelOutbox.java`, `DisplayLink.java`, `app/jni/display.c`, `ScrollPacing.java`, `BootAnimation.java`, `ImmersiveMode.java`, `WindowBrightness.java`, `WatchCase.java`, `OrientationLockSync.java`, `OrientationLockSyncState.java`, `MacControls.java`, `MacKeyMap.java`, `MacDesktop.java`, `MacDesktopPrefs.java`, `MacExternalDisplay.java`, `ExternalTrackpad.java` |
 | **Audio, Haptics, Media** | `AudioLink.java`, `MicLink.java`, `VolumeLink.java`, `HapticLink.java`, `HapticDetector.java`, `Haptics.java`, `LinearMotorHaptics.java`, `RichTapHaptics.java`, `CameraLink.java`, `CameraYuv.java`, `TorchLink.java`, `TorchLinkState.java`, `VideoDecoderLink.java`, `AvcProtocol.java` |
-| **GPU & Network** | `Gpu.java`, `NetworkLink.java`, `NetworkCheck.java`, `NetworkReport.java`, `NetworkSummary.java`, `WifiLink.java`, `BatteryLink.java`, `LocationLink.java`, `MotionLink.java`, `MotionSensors.java`, `MotionAxes.java`, `HostSocket.java` |
+| **GPU & Network** | `Gpu.java`, `NetworkLink.java`, `DnsLink.java`, `DnsBridgeProtocol.java`, `NetworkCheck.java`, `NetworkReport.java`, `NetworkSummary.java`, `WifiLink.java`, `BatteryLink.java`, `LocationLink.java`, `MotionLink.java`, `MotionSensors.java`, `MotionAxes.java`, `HostSocket.java` |
 | **Sharing, Installer, Settings** | `SettingsActivity.java`, `Ui.java`, `Dialogs.java`, `Installer.java`, `InstallActivity.java`, `InstallHistory.java`, `InstallJobs.java`, `IpaPayload.java`, `IpaSpace.java`, `GuestQuickActions.java`, `QuickButton.java`, `GuestClipboard.java`, `HomeReady.java`, `GuestShare.java`, `AndroidFolder.java`, `IosFiles.java`, `IosFileTree.java`, `SendActivity.java`, `SendToAndroid.java`, `LogProvider.java`, `LogShare.java`, `UpdateCheck.java`, `PerformanceOverlay.java` |
 
 ---

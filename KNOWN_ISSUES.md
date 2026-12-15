@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-# iOS Runtime Next — Known Issues Ledger
+# iOS Runtime Next: Known Issues Ledger
 
 Note: Upstream's user-facing document remains at [KNOWN-ISSUES.md](KNOWN-ISSUES.md). This file tracks engineering issues verified against current `main` (`aece28c4397b62867bc1e15aee2493803c16ffad`) and recent upstream `tiann/iDroid` issue reports.
 
@@ -17,7 +17,7 @@ Note: Upstream's user-facing document remains at [KNOWN-ISSUES.md](KNOWN-ISSUES.
 - **Proposed fix:** Clamp/reject oversized `mig::Reply` objects (`kernel/mig_reply.h`), validate descriptor bounds and `dead_urefs` in `ipc.cpp`, add bounds checks to `iokit::Reader` and make `g_ool` per-thread/per-call.
 - **Regression test:** `tests/host/migtest.cpp`, `tests/host/msgtest.cpp`, and `tests/host/iokittest.cpp`.
 - **Priority:** P0 (Critical).
-- **Verification status:** **PARTIAL** — `mig.cpp` (`Reply` + `MIG_mach_voucher_attr_command`) and `ipc.cpp` (`copyin_msg`, `finish_copyout_msg`, `port_mod_refs`, `kernel_send`) fixed and verified via `migtest` host execution (`migtest: all ok`) + NDK `28.2` build (`ikernel`, `msgtest`, `migtest`); `iokit.cpp` (`AUD-03`) and arm64 device execution of `msgtest` remain open/untested.
+- **Verification status:** **PARTIAL**: `mig.cpp` (`Reply` + `MIG_mach_voucher_attr_command`) and `ipc.cpp` (`copyin_msg`, `finish_copyout_msg`, `port_mod_refs`, `kernel_send`) fixed and verified via `migtest` host execution (`migtest: all ok`) + NDK `28.2` build (`ikernel`, `msgtest`, `migtest`); `iokit.cpp` (`AUD-03`) and arm64 device execution of `msgtest` remain open/untested.
 
 ---
 
@@ -42,18 +42,15 @@ Note: Upstream's user-facing document remains at [KNOWN-ISSUES.md](KNOWN-ISSUES.
 
 ### KI-03: Network & DNS Reliability Gaps (IPv6, Private DNS Fallback, Loopback Socket Re-Use, DNS Parser) (`P1`)
 - **Problem description:**
-  - `idroid-dns` and `resolve4` return empty/error `AAAA` records and support IPv4 only; `necp_result` and `NetworkLink` expose no IPv6 path/route state (affecting IPv6-only networks and apps hitting #210/#2135).
-  - When `/dev/socket/dnsproxyd` is unreachable and Private DNS is active (`network-dns` empty), `resolve4_linux_dns` fails every query.
-  - `lo_route` permanently converts UDP sockets touching `127.0.0.1:<1024>` into `AF_UNIX`, breaking subsequent sends to external destinations with `ENETUNREACH` (`916`).
-  - `resolve4_linux_dns::skip_name` lacks label-type validation (`(b & 0xc0)`) for reserved DNS label encodings.
-- **Affected source files:** `kernel/bsd_net.cpp`, `kernel/bsd_if.cpp`, `guest/dns/idroid-dns.c`, `app/src/dev/idroid/panel/NetworkLink.java`.
-- **Evidence:** `kernel/bsd_net.cpp:906-944, 2018-2071, 2340-2389`; `guest/dns/idroid-dns.c:103, 168`; `NetworkLink.java:107-131`.
-- **Reproduction procedure:** Reuse a UDP socket after sending to `127.0.0.1:53` to send externally; test IPv6 hostname lookup; pass reserved label prefix `0x40`/`0x80` to `resolve4_linux_dns`.
-- **Root cause:** IPv4-only design in `resolve4`/`idroid-dns`/`NetworkLink`, destructive `dup3` conversion in `lo_convert`, and missing label mask check in `skip_name`.
-- **Proposed fix:** Harden `skip_name` immediately in Phase Three, add comprehensive network regression tests (IPv4/IPv6/network switching/Private DNS), and implement additive IPv6 + route/socket reliability improvements.
-- **Regression test:** `tests/host/socktest.cpp`, `tests/guest/network.c`, `tests/guest/dnslookup.c`.
+  - `idroid-dns` previously returned empty `AAAA` records and Android devices with SELinux-restricted `/dev/socket/dnsproxyd` + Private DNS (empty `network-dns`) failed all name resolution (`#1469`, `#1912`, `#2006`, `#2135`), while `resolve4_linux_dns` stalled sequentially up to 3s per nameserver and lacked `(b & 0xc0)` reserved label rejection.
+  - `NetworkLink` omitted `onAvailable` / `onCapabilitiesChanged` callbacks and re-wrote/renamed identical route & DNS files, while `WifiLink` re-sent identical 88-byte reports and `bsd_if.cpp` (`net_if_info`) + `bsd_net.cpp` (`sendmsg_x`/`recvmsg_x`, DNS lookups) ran uncached on hot paths.
+  - `lo_route` converts UDP sockets touching `127.0.0.1:<1024>` to `AF_UNIX`, returning `ENETUNREACH` (`916`) if reused externally.
+- **Affected source files:** `kernel/bsd_net.cpp`, `kernel/dns_helpers.h`, `kernel/bsd_if.cpp`, `kernel/bsd_sysctl.cpp`, `guest/dns/idroid-dns.c`, `app/src/dev/idroid/panel/{NetworkLink,DnsLink,DnsBridgeProtocol,WifiLink}.java`.
+- **Evidence:** `kernel/bsd_net.cpp`, `kernel/bsd_if.cpp`, `guest/dns/idroid-dns.c:103, 168`, `NetworkLink.java`, `DnsLink.java`.
+- **Proposed fix:** Android `DnsLink` (`dns.sock`) active-network resolver (bypassing `dnsproxyd` SELinux denials and supporting Private DNS + VPN + IPv4/IPv6), `net.idroid.resolve6`, multiplexed hedged UDP DNS + fixed `skip_name`, bounded TTL `DnsCache` + `NetIfCache`, `sendmmsg`/`recvmmsg` batching, and `NetworkLink`/`WifiLink` deduplication.
+- **Regression test:** `tests/host/dnstest.cpp`, `tests/host/socktest.cpp`, `tests/android/DnsBridgeProtocolTest.java`, `tests/guest/network.c`, `tests/guest/dnslookup.c`.
 - **Priority:** P1 (High).
-- **Verification status:** Confirmed in source; fix pending.
+- **Verification status:** **PARTIAL / ANDROID & KERNEL FIXES VERIFIED ON HOST**: `dnstest` (24/24), `DnsBridgeProtocolTest`, `NetworkReportTest`, `NetworkSummaryTest`, `ikernel`, Android Java compilation, and NDK arm64 `socktest`/`dnstest` links passed; physical Android execution (`dns.sock` / Private DNS / VPN handover) and `guest/dns/idroid-dns.c` IPv6 guest wiring (needs macOS Xcode SDK) remain **UNTESTED**.
 
 ---
 
@@ -91,7 +88,7 @@ Note: Upstream's user-facing document remains at [KNOWN-ISSUES.md](KNOWN-ISSUES.
 ---
 
 ## Other Tracked Upstream Issues (for Investigation in Phases Two–Six)
-- `#2181`: iOS haptics crash on Android 17 (HyperOS 3) — NPE in `system_server` `HalVibration.canPipelineWith` via vendor `HapticPlayer` (`RichTapHaptics.java` / `Haptics.java`).
+- `#2181`: iOS haptics crash on Android 17 (HyperOS 3): NPE in `system_server` `HalVibration.canPipelineWith` via vendor `HapticPlayer` (`RichTapHaptics.java` / `Haptics.java`).
 - `#2146`, `#2150`, `#2185`, `#671`: GPU completion-wait overhead / Mali-G615 saturation under load.
 - `#2136`: Adreno 730 GPU pipeline failures, camera rendering issues, PosterBoard crashes.
 - `#2151`: Dimensity 7300 Ultra / Mali-G615 MC2 boot failure (`"iOS did not start"`).

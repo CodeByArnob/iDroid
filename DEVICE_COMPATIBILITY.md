@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-# iOS Runtime Next — Device Compatibility Matrix & Capability Requirements
+# iOS Runtime Next: Device Compatibility Matrix & Capability Requirements
 
 Baseline commit: `aece28c4397b62867bc1e15aee2493803c16ffad` (`upstream/main`).
 

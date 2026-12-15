@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-# iOS Runtime Next — Repository Audit Report
+# iOS Runtime Next: Repository Audit Report
 
 Baseline commit: `aece28c4397b62867bc1e15aee2493803c16ffad` (`upstream/main`).
 Audit date: 2026-12-15.
@@ -43,7 +43,7 @@ Audit date: 2026-12-15.
 - **Proposed fix:** Track `overflow_` in `mig::Reply` (or clamp `size_` and return an error reply `MIG_ARRAY_TOO_LARGE` / `KERN_RESOURCE_SHORTAGE`), validate `rq.data_size` in `mig.cpp` before `arg<T>`, and guard `rsize > 0 && rsize <= sizeof(reply)` in `ipc.cpp` before `kernel_send`.
 - **Regression test:** `tests/host/migtest.cpp` (compiled & executed in WSL2 Ubuntu `x86_64` and compiled for `arm64-v8a` with NDK `28.2`) and `tests/host/msgtest.cpp` (compiled for `arm64-v8a`).
 - **Priority:** Critical (P0).
-- **Verification status:** **PARTIAL / FIXED IN SOURCE** — `mig::Reply` bounds/fallback verified via `migtest` execution (`migtest: all ok`) and `ikernel` + `msgtest` NDK `28.2` build; arm64 device execution of `msgtest` / `ikernel` remains **UNTESTED (HW)** without an attached Android device.
+- **Verification status:** **PARTIAL / FIXED IN SOURCE**: `mig::Reply` bounds/fallback verified via `migtest` execution (`migtest: all ok`) and `ikernel` + `msgtest` NDK `28.2` build; arm64 device execution of `msgtest` / `ikernel` remains **UNTESTED (HW)** without an attached Android device.
 
 ---
 
@@ -61,7 +61,7 @@ Audit date: 2026-12-15.
 - **Proposed fix:** Validate `p + desc_size <= end` inside the descriptor loop, validate `vm::range_in_guest` and `copyin` results, handle `vm::map_anon == 0` gracefully, guard `m->ndesc > 0 && m->descs` for `notifier`, and add `if (delta < 0 && static_cast<uint32_t>(-delta) > e->dead_urefs) return 18;` in `port_mod_refs`.
 - **Regression test:** Extended `tests/host/msgtest.cpp` (truncated complex descriptor, `<24` byte message, `kernel_send` `<24` bytes and non-complex + `reply_notifier`, `port_mod_refs` dead-name underflow/overflow).
 - **Priority:** Critical (P0).
-- **Verification status:** **PARTIAL / FIXED IN SOURCE** — `ikernel` and `msgtest` compile cleanly with NDK `28.2`; runtime execution of `msgtest` on arm64/Android remains **UNTESTED (HW)** without an attached device.
+- **Verification status:** **PARTIAL / FIXED IN SOURCE**: `ikernel` and `msgtest` compile cleanly with NDK `28.2`; runtime execution of `msgtest` on arm64/Android remains **UNTESTED (HW)** without an attached device.
 
 ---
 
@@ -118,10 +118,10 @@ Audit date: 2026-12-15.
 - **Evidence:** Direct inspection of `kernel/bsd_net.cpp:906-944, 2018-2071, 2340-2389`, `guest/dns/idroid-dns.c:103, 168`, `NetworkLink.java:107-131`.
 - **Reproduction procedure:** Send a malformed DNS response with `(b & 0xc0) == 0x40` to `resolve4_linux_dns`; reuse an unbound UDP socket to send to `127.0.0.1:53` then `8.8.8.8:53`; test IPv6-only lookup (`AF_INET6`) in `dnslookup` / `network`.
 - **Root cause:** IPv4-only architecture in `resolve4`/`idroid-dns`/`network-v4`, in-place `dup3` socket replacement in `lo_convert`, and missing label-type mask check in `skip_name`.
-- **Proposed fix:** Validate `(b & 0xc0) == 0` in `skip_name`, add `socktest` coverage for `skip_name`/DNS parsing and `lo_route` invariants, and design additive IPv6 (`resolve6` / `network-v6`) support for Phase Three without breaking existing `resolve4` / `network-v4` behavior.
-- **Regression test:** `tests/host/socktest.cpp` + `tests/guest/network.c` + `tests/guest/dnslookup.c`.
+- **Proposed fix:** Android `DnsLink` (`dns.sock`) active-network resolver (bypassing `dnsproxyd` SELinux blocks, obeying Private DNS and VPN routing), `net.idroid.resolve6`, multiplexed hedged UDP DNS + fixed `skip_name`, bounded TTL `DnsCache` + `NetIfCache`, `sendmmsg`/`recvmmsg` batching, and `NetworkLink`/`WifiLink` deduplication.
+- **Regression test:** `tests/host/dnstest.cpp`, `tests/host/socktest.cpp`, `tests/android/DnsBridgeProtocolTest.java`, `tests/guest/network.c`, `tests/guest/dnslookup.c`.
 - **Priority:** High (P1).
-- **Verification status:** Verified in source; fix pending.
+- **Verification status:** **PARTIAL / ANDROID & KERNEL FIXES VERIFIED ON HOST**: `dnstest` (`24/24`), `DnsBridgeProtocolTest`, `ikernel`, Android Java compilation, and NDK arm64 `socktest`/`dnstest` links passed; physical Android execution (`dns.sock`/Private DNS/VPN) and `guest/dns/idroid-dns.c` IPv6 guest wiring (macOS Xcode SDK) remain **UNTESTED**.
 
 ---
 
@@ -189,5 +189,5 @@ Audit date: 2026-12-15.
 - **Root cause:** Compatibility checks were designed solely for interactive setup wizard rows.
 - **Proposed fix:** Implement the `compatibility/` capability detection engine (CPU, kernel, memory, graphics, network, profiles, diagnostics) producing machine-readable JSON and human-readable Markdown reports grounded in probed hardware/driver capabilities.
 - **Regression test:** Host/unit tests verifying capability classification, report schema, and `UNTESTED` preservation.
-- **Priority:** High (P1 — Phase One deliverable).
+- **Priority:** High (P1, Phase One deliverable).
 - **Verification status:** Verified in source; implementation planned in Phase One.

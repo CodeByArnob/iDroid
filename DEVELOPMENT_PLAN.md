@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-# iOS Runtime Next — Engineering Development Plan
+# iOS Runtime Next: Engineering Development Plan
 
 Baseline commit: `aece28c4397b62867bc1e15aee2493803c16ffad` (`upstream/main`).
 Development branch: `dev/ios-runtime-next` (`main` tracks `upstream/main` cleanly).
@@ -29,10 +29,11 @@ Development branch: `dev/ios-runtime-next` (`main` tracks `upstream/main` cleanl
   - Fix `gpu::surface_ram()` FD lifecycle (`fileport::kPrivate` dup + `reset_after_fork`), `iosurface::drop_global` slot leak, `FSEVENTS_CLONE` FD leak, `B_sem_open` temp-file race, `proc::wait4` pgid handling, `CLOEXEC_DEFAULT` `> 1024` fd scan.
   - Preserve ABI parity (`tests/abi/expected/` + `deviations.txt`).
 
-## Phase Three: Network Reliability (`kernel/bsd_net.cpp`, `kernel/bsd_if.cpp`, `guest/dns/`, `NetworkLink.java`)
-- Harden `resolve4_linux_dns` (`skip_name` label validation) and `lo_route` socket semantics.
-- Design and implement additive IPv6 DNS (`AAAA` / `resolve6`) and IPv6 route/NECP reporting alongside `network-v4` without breaking existing IPv4 paths or exposing internal listening sockets off-loopback.
-- Implement the 12 network regression tests (IPv4/IPv6 lookup, `getaddrinfo`, TCP, UDP, HTTPS, DNS failure, disconnect, Wi-Fi <-> cellular transitions, `Network.framework`, libc resolver).
+## Phase Three: Network Reliability & Optimization (`kernel/bsd_net.cpp`, `kernel/bsd_if.cpp`, `guest/dns/`, `NetworkLink.java`, `DnsLink.java`)
+- [x] Fix `DnsLink` (`dns.sock`) active-network bridge so Android DNS, Private DNS (DoT/DoH), and VPN routing work even when `/dev/socket/dnsproxyd` is SELinux-restricted, with bounded L1 caching (`DnsBridgeProtocol.java`).
+- [x] Harden `kernel/dns_helpers.h` (`skip_name` reserved label checks, IPv6 `AAAA` `net.idroid.resolve6`), multiplexed non-blocking `resolve_linux_dns` with 200ms hedging, literal IP zero-syscall path, bounded `DnsCache` with epoch invalidation, `NetIfCache` (`bsd_if.cpp`), and `sendmmsg`/`recvmmsg` batching (`bsd_net.cpp`).
+- [x] Add `onAvailable`/`onCapabilitiesChanged` handling + route/DNS/Wi-Fi deduplication in `NetworkLink.java` and `WifiLink.java`, plus unit/host tests (`dnstest.cpp`, `socktest.cpp`, `DnsBridgeProtocolTest.java`).
+- [ ] Wire `net.idroid.resolve6` + IPv6 `necp_result` / guest tests (`tests/guest/network.c`, `tests/guest/dnslookup.c`, `guest/dns/idroid-dns.c`) via macOS Xcode CI runner and physical device Wi-Fi <-> cellular <-> VPN tests.
 
 ## Phase Four: Graphics Compatibility (`gpu/`, `kernel/gpu.cpp`)
 - Fix `DisplayOut::image_available` blocking `poll()` under `lock_` (`display_out.hpp`), `Host::dump` lock-order inversion, `Host::surface_lock` timeout race, and `SubmitBatch` / masked `kShaderRead` sync (`gpu-host.cpp`).
